@@ -1,10 +1,10 @@
+import 'dotenv/config';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { createServer as createViteServer } from 'vite';
 import { db, initSchema } from './server/db.ts';
 import { seedDatabaseIfEmpty } from './server/seed.ts';
 import {
@@ -1132,7 +1132,7 @@ app.get('/api/feed.csv', (req, res) => {
 });
 
 async function startServer() {
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   const publicDir = path.resolve(process.cwd(), 'public');
   if (fs.existsSync(publicDir)) {
     app.get(['/favicon.ico', '/favicon.svg'], (req, res, next) => {
@@ -1214,6 +1214,7 @@ export class ErrorOverlay extends HTMLElement {}
 `);
       });
     }
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -1224,14 +1225,20 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
+    app.get('/healthz', (_req, res) => {
+      res.status(200).json({ ok: true });
+    });
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'Not found.' });
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Outfits By KD storefront & admin server running on http://localhost:${PORT}`);
+    console.log(`Outfits By KD storefront & admin server running on http://0.0.0.0:${PORT}`);
   });
 }
 
