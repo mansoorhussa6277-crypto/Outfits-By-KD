@@ -1,5 +1,6 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { z } from 'zod';
@@ -31,8 +32,22 @@ seedDatabaseIfEmpty();
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '8mb' }));
 app.use(cookieParser());
+
+const uploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+app.use(
+  '/uploads',
+  (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  },
+  express.static(uploadsDir, { maxAge: '7d' })
+);
+
 app.use('/api', verifyCsrfIfCookieAuth);
 
 // --- Helper to build nested menus ---
@@ -79,7 +94,7 @@ app.get('/api/bootstrap', attachCustomer, (req: AuthedRequest, res) => {
   let wishlistIds: number[] = [];
   if (req.customer) {
     customer = db
-      .prepare('SELECT id, email, name, phone, accepts_marketing, tags, total_spent, orders_count, created_at FROM customers WHERE id = ?')
+      .prepare('SELECT id, email, name, phone, accepts_marketing, tags, total_spent, orders_count, store_credit, created_at FROM customers WHERE id = ?')
       .get(req.customer.id);
     if (customer) {
       customer.tags = safeJsonParse(customer.tags, []);
@@ -474,6 +489,7 @@ const checkoutSchema = z.object({
   payment_reference: z.string().optional().default(''),
   discount_code: z.string().optional().default(''),
   notes: z.string().optional().default(''),
+  use_store_credit: z.boolean().optional().default(false),
   session_id: z.string().optional().default(''),
   website_hp: z.string().optional().default(''), // honeypot field
   items: z
@@ -595,14 +611,29 @@ app.post('/api/checkout', rateLimit('checkout', 12, 60_000), attachCustomer, (re
 
       const taxable = Math.max(0, subtotal - discountTotal);
       const taxTotal = Math.round((taxable * (settings.tax_percent || 0)) / 100);
-      const total = taxable + shippingTotal + taxTotal;
+      const preCreditTotal = taxable + shippingTotal + taxTotal;
+
+      let creditUsed = 0;
+      if (input.use_store_credit && req.customer) {
+        const custRow = db.prepare('SELECT store_credit FROM customers WHERE id = ?').get(req.customer.id) as { store_credit: number } | undefined;
+        const availableCredit = Math.max(0, Number(custRow?.store_credit || 0));
+        creditUsed = Math.min(availableCredit, preCreditTotal);
+        if (creditUsed > 0) {
+          db.prepare("UPDATE customers SET store_credit = store_credit - ?, updated_at = datetime('now') WHERE id = ?").run(
+            creditUsed,
+            req.customer.id
+          );
+        }
+      }
+
+      const total = Math.max(0, preCreditTotal - creditUsed);
 
       // Auto order number starting at #1001
       const lastOrder = db.prepare('SELECT MAX(id) as maxId FROM orders').get() as { maxId: number | null };
       const nextNum = 1001 + (lastOrder?.maxId || 0);
       const orderNumber = `#${nextNum}`;
 
-      const paymentStatus = input.payment_method === 'card' && input.payment_reference ? 'paid' : 'pending';
+      const paymentStatus = (total === 0 || (input.payment_method === 'card' && input.payment_reference)) ? 'paid' : 'pending';
       const shippingAddr = {
         name: input.name,
         phone: input.phone,
@@ -617,9 +648,9 @@ app.post('/api/checkout', rateLimit('checkout', 12, 60_000), attachCustomer, (re
           .prepare(
             `INSERT INTO orders (
               order_number, customer_id, email, phone, shipping_address,
-              subtotal, discount_total, shipping_total, tax_total, total,
+              subtotal, discount_total, shipping_total, tax_total, credit_used, total,
               payment_method, payment_status, fulfillment_status, order_status, notes, discount_code
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unfulfilled', 'placed', ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unfulfilled', 'placed', ?, ?)`
           )
           .run(
             orderNumber,
@@ -631,6 +662,7 @@ app.post('/api/checkout', rateLimit('checkout', 12, 60_000), attachCustomer, (re
             discountTotal,
             shippingTotal,
             taxTotal,
+            creditUsed,
             total,
             input.payment_method,
             paymentStatus,
@@ -649,7 +681,9 @@ app.post('/api/checkout', rateLimit('checkout', 12, 60_000), attachCustomer, (re
       db.prepare('INSERT INTO order_events (order_id, status, note) VALUES (?, ?, ?)').run(
         orderId,
         'placed',
-        `Order placed via ${input.payment_method.toUpperCase()}`
+        creditUsed > 0
+          ? `Order placed via ${input.payment_method.toUpperCase()} (Store Credit applied: Rs. ${creditUsed.toLocaleString()})`
+          : `Order placed via ${input.payment_method.toUpperCase()}`
       );
 
       if (req.customer) {
@@ -666,20 +700,6 @@ app.post('/api/checkout', rateLimit('checkout', 12, 60_000), attachCustomer, (re
         );
       }
 
-      // Confirmation Email logs (Customer + Admin)
-      db.prepare('INSERT INTO email_logs (recipient, subject, template, body_preview) VALUES (?, ?, ?, ?)').run(
-        input.email.toLowerCase(),
-        `Order ${orderNumber} Confirmed — Outfits By KD`,
-        'order_confirmation',
-        `Thank you ${input.name}! Total Rs. ${total.toLocaleString()} (${input.payment_method.toUpperCase()}) to ${input.city}.`
-      );
-      db.prepare('INSERT INTO email_logs (recipient, subject, template, body_preview) VALUES (?, ?, ?, ?)').run(
-        settings.contact_email,
-        `New Order ${orderNumber} (Rs. ${total.toLocaleString()})`,
-        'admin_new_order',
-        `${input.name} (${input.city}) ordered ${lineItems.length} line item(s).`
-      );
-
       return {
         id: orderId,
         order_number: orderNumber,
@@ -687,6 +707,7 @@ app.post('/api/checkout', rateLimit('checkout', 12, 60_000), attachCustomer, (re
         discount_total: discountTotal,
         shipping_total: shippingTotal,
         tax_total: taxTotal,
+        credit_used: creditUsed,
         total,
         payment_method: input.payment_method,
         payment_status: paymentStatus,
@@ -694,6 +715,19 @@ app.post('/api/checkout', rateLimit('checkout', 12, 60_000), attachCustomer, (re
         items: lineItems,
       };
     })();
+
+    db.prepare('INSERT INTO email_logs (recipient, subject, template, body_preview) VALUES (?, ?, ?, ?)').run(
+      input.email.toLowerCase(),
+      `Order ${orderResult.order_number} Confirmed — Outfits By KD`,
+      'order_confirmation',
+      `Thank you ${input.name}! Order ${orderResult.order_number} confirmed. Payable Total: Rs. ${orderResult.total.toLocaleString()} (${input.payment_method.toUpperCase()}) to ${input.city}.`
+    );
+    db.prepare('INSERT INTO email_logs (recipient, subject, template, body_preview) VALUES (?, ?, ?, ?)').run(
+      settings.contact_email,
+      `New Order ${orderResult.order_number} (Rs. ${orderResult.total.toLocaleString()})`,
+      'admin_new_order',
+      `${input.name} (${input.city}) ordered ${orderResult.items.length} line item(s).`
+    );
 
     res.json({ order: orderResult });
   } catch (err: any) {
@@ -834,23 +868,17 @@ app.post('/api/contact', rateLimit('contact', 10, 60_000), (req, res) => {
   const parsed = z
     .object({
       name: z.string().min(2),
-      email: z.string().email(),
-      phone: z.string().optional().default(''),
-      message: z.string().min(5),
+      email: z.string().optional().default(''),
+      phone: z.string().min(3),
+      message: z.string().min(3),
     })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Please complete all required fields.' });
   db.prepare('INSERT INTO contact_messages (name, email, phone, message) VALUES (?, ?, ?, ?)').run(
     parsed.data.name,
-    parsed.data.email,
+    parsed.data.email || '',
     parsed.data.phone,
     parsed.data.message
-  );
-  db.prepare('INSERT INTO email_logs (recipient, subject, template, body_preview) VALUES (?, ?, ?, ?)').run(
-    'concierge@outfitsbykd.pk',
-    `Studio Inquiry from ${parsed.data.name}`,
-    'contact_form',
-    parsed.data.message.slice(0, 200)
   );
   res.json({ ok: true });
 });
@@ -907,7 +935,7 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 10, 60_000), (req, res) =>
   const token = signToken({ sub: id, email, kind: 'customer' });
   setAuthCookie(res, 'zayr_customer_session', token);
   const customer = db
-    .prepare('SELECT id, email, name, phone, accepts_marketing, tags, total_spent, orders_count, created_at FROM customers WHERE id = ?')
+    .prepare('SELECT id, email, name, phone, accepts_marketing, tags, total_spent, orders_count, store_credit, created_at FROM customers WHERE id = ?')
     .get(id) as any;
   customer.tags = [];
   res.json({ token, customer });
@@ -953,6 +981,7 @@ app.post('/api/auth/forgot-password', rateLimit('forgot_pw', 8, 60_000), (req, r
 
 app.get('/api/account/dashboard', requireCustomer, (req: AuthedRequest, res) => {
   const cid = req.customer!.id;
+  const cust = db.prepare('SELECT store_credit FROM customers WHERE id = ?').get(cid) as { store_credit?: number } | undefined;
   const orders = db
     .prepare('SELECT * FROM orders WHERE customer_id = ? ORDER BY created_at DESC')
     .all(cid)
@@ -969,7 +998,7 @@ app.get('/api/account/dashboard', requireCustomer, (req: AuthedRequest, res) => 
     .prepare('SELECT * FROM returns WHERE customer_email = ? ORDER BY created_at DESC')
     .all(req.customer!.email)
     .map((r: any) => ({ ...r, items: safeJsonParse(r.items, []) }));
-  res.json({ orders, addresses, wishlistProducts, returns });
+  res.json({ orders, addresses, wishlistProducts, returns, store_credit: cust?.store_credit ?? 0 });
 });
 
 app.put('/api/account/profile', requireCustomer, (req: AuthedRequest, res) => {
@@ -1104,9 +1133,92 @@ app.get('/api/feed.csv', (req, res) => {
 
 async function startServer() {
   const PORT = 3000;
+  const publicDir = path.resolve(process.cwd(), 'public');
+  if (fs.existsSync(publicDir)) {
+    app.get(['/favicon.ico', '/favicon.svg'], (req, res, next) => {
+      const target = path.join(publicDir, req.path.replace(/^\/+/, ''));
+      if (fs.existsSync(target)) {
+        return res.sendFile(target);
+      }
+      return next();
+    });
+  }
+
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if (typeof document !== 'undefined') {
+  document.querySelectorAll('style[data-vite-dev-id]').forEach((el) => {
+    sheetsMap.set(el.getAttribute('data-vite-dev-id'), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute('data-vite-dev-id'), el);
+  });
+}
+let lastInsertedStyle;
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement('afterend', style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id="' + CSS.escape(id) + '"]').forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(hmrDisabled ? { hmr: false, ws: false } : {}),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

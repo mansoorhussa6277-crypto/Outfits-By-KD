@@ -23,7 +23,7 @@ import {
 import { AdminPage } from './pages/AdminPage';
 
 function StoreRouter() {
-  const { routePath } = useStore();
+  const { routePath, settings } = useStore();
   const [lastOrder, setLastOrder] = useState<any>(null);
 
   const pathname = routePath.split('?')[0];
@@ -72,11 +72,21 @@ function StoreRouter() {
     content = <NotFoundPage />;
   }
 
+  const themeBgImage = settings?.bg_image?.trim() || '';
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#18181B]">
+    <div className={`relative min-h-screen flex flex-col overflow-x-clip text-[#18181B] ${themeBgImage ? '' : 'bg-[#FAF9F6]'}`}>
+      {themeBgImage && (
+        <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
+          <img src={themeBgImage} alt="" className="h-full w-full object-cover object-center" />
+          <div className="absolute inset-0 bg-[#FAF9F6]/78" />
+        </div>
+      )}
       <StoreHeader />
-      <main className="flex-1">{content}</main>
-      <StoreFooter />
+      <main className="relative z-10 flex-1">{content}</main>
+      <div className="relative z-10">
+        <StoreFooter />
+      </div>
       <CartSideDrawer />
       <PredictiveSearchOverlay />
       <QuickViewModal />

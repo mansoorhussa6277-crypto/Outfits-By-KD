@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Lock, Minus, Plus, ShoppingBag, Tag, Trash2, Truck } from 'lucide-react';
+import { CheckCircle2, Lock, MessageCircle, Minus, Plus, ShoppingBag, Tag, Trash2, Truck, Wallet } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { apiFetch } from '../utils/api';
 import { formatMoney, trackAnalyticsEvent } from '../utils/format';
@@ -175,6 +175,7 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
     settings,
     currency,
     clearCart,
+    refreshBootstrap,
     navigate,
     showToast,
   } = useStore();
@@ -195,6 +196,7 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
   const [promoCode, setPromoCode] = useState(appliedDiscountCode);
   const [discountAmount, setDiscountAmount] = useState(0);
   const [freeShippingCode, setFreeShippingCode] = useState(false);
+  const [useStoreCredit, setUseStoreCredit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -242,7 +244,10 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
       : (selectedZone?.base_rate ?? 250) + Math.floor(totalWeight) * (selectedZone?.rate_per_kg ?? 50);
 
   const taxTotal = Math.round((Math.max(0, cartSubtotal - discountAmount) * (settings?.tax_percent || 0)) / 100);
-  const grandTotal = Math.max(0, cartSubtotal - discountAmount) + computedShipping + taxTotal;
+  const preCreditTotal = Math.max(0, cartSubtotal - discountAmount) + computedShipping + taxTotal;
+  const availableCredit = Math.max(0, customer?.store_credit || 0);
+  const appliedCredit = useStoreCredit && availableCredit > 0 ? Math.min(availableCredit, preCreditTotal) : 0;
+  const grandTotal = Math.max(0, preCreditTotal - appliedCredit);
 
   // Validate pre-applied discount
   useEffect(() => {
@@ -315,6 +320,7 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
           payment_reference: paymentRef,
           discount_code: appliedDiscountCode,
           notes,
+          use_store_credit: useStoreCredit,
           session_id: localStorage.getItem('zayr_guest_sid') || '',
           website_hp: honeypot,
           items: cart.map((i) => ({ variant_id: i.variant_id, quantity: i.quantity })),
@@ -326,6 +332,7 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
         value: res.order.total,
       });
       clearCart();
+      await refreshBootstrap();
       onOrderComplete(res.order);
       navigate(`/thank-you?order=${encodeURIComponent(res.order.order_number)}`);
     } catch (err: any) {
@@ -556,6 +563,21 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
             </Button>
           </div>
 
+          {availableCredit > 0 && (
+            <label className="flex items-center justify-between gap-3 rounded-md border border-[#14452F]/30 bg-[#14452F]/5 px-3.5 py-2.5 text-xs cursor-pointer">
+              <span className="flex items-center gap-2 font-medium text-[#18181B]">
+                <Wallet className="h-4 w-4 text-[#14452F]" />
+                Apply Store Credit ({formatMoney(availableCredit, currency)} available)
+              </span>
+              <input
+                type="checkbox"
+                checked={useStoreCredit}
+                onChange={(e) => setUseStoreCredit(e.target.checked)}
+                className="accent-[#14452F]"
+              />
+            </label>
+          )}
+
           <div className="space-y-2 border-t border-[#E4E1DA] pt-4 text-sm tabular-nums">
             <div className="flex justify-between text-[#52525B]">
               <span>Subtotal</span>
@@ -577,6 +599,12 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
                 <span>{formatMoney(taxTotal, currency)}</span>
               </div>
             )}
+            {appliedCredit > 0 && (
+              <div className="flex justify-between text-[#14452F]">
+                <span>Store Credit Applied</span>
+                <span>-{formatMoney(appliedCredit, currency)}</span>
+              </div>
+            )}
             <div className="flex justify-between border-t border-[#E4E1DA] pt-3 text-base font-semibold text-[#18181B]">
               <span>Total</span>
               <span>{formatMoney(grandTotal, currency)}</span>
@@ -589,7 +617,7 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
 }
 
 export function ThankYouPage({ lastOrder }: { lastOrder: any }) {
-  const { navigate, currency } = useStore();
+  const { navigate, currency, settings } = useStore();
   if (!lastOrder) {
     return (
       <div className="mx-auto max-w-xl px-4 py-24 text-center space-y-4">
@@ -605,6 +633,11 @@ export function ThankYouPage({ lastOrder }: { lastOrder: any }) {
       </div>
     );
   }
+
+  const itemSummary = (lastOrder.items || []).map((it: any) => `${it.title} (${it.variant_title}) x${it.quantity}`).join(', ');
+  const waConfirmText = encodeURIComponent(
+    `Assalam-o-Alaikum Outfits By KD! Please confirm my order ${lastOrder.order_number} for ${itemSummary} to ${lastOrder.shipping_address?.city}. Total payable: ${formatMoney(lastOrder.total, 'PKR')}.`
+  );
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-14 space-y-8">
@@ -635,6 +668,9 @@ export function ThankYouPage({ lastOrder }: { lastOrder: any }) {
             <p className="font-semibold text-[#18181B]">Payment Summary</p>
             <p className="text-[#52525B] mt-1 uppercase">Method: {lastOrder.payment_method}</p>
             <p className="text-[#52525B]">Status: {lastOrder.payment_status}</p>
+            {lastOrder.credit_used > 0 && (
+              <p className="text-[#14452F] tabular-nums">Store Credit: -{formatMoney(lastOrder.credit_used, currency)}</p>
+            )}
             <p className="font-semibold text-[#18181B] mt-1 tabular-nums">Total: {formatMoney(lastOrder.total, currency)}</p>
           </div>
         </div>
@@ -651,6 +687,22 @@ export function ThankYouPage({ lastOrder }: { lastOrder: any }) {
               <span className="font-medium tabular-nums">{formatMoney(item.price * item.quantity, currency)}</span>
             </div>
           ))}
+        </div>
+
+        <div className="rounded-md border border-[#14452F]/25 bg-[#14452F]/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs space-y-0.5">
+            <p className="font-semibold text-[#18181B]">Fast-Track COD Dispatch via WhatsApp</p>
+            <p className="text-[#52525B]">Send a 1-tap verification message to our Lahore studio for priority courier dispatch.</p>
+          </div>
+          <a
+            href={`https://wa.me/${settings?.whatsapp_number || '923709317114'}?text=${waConfirmText}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center justify-center gap-2 rounded-md bg-[#14452F] px-4 py-2 text-xs font-medium text-white hover:bg-[#0F3524] shrink-0"
+          >
+            <MessageCircle className="h-4 w-4" />
+            <span>Confirm on WhatsApp</span>
+          </a>
         </div>
 
         <div className="flex flex-wrap gap-3">

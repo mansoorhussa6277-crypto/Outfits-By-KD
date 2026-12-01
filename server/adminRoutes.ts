@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { db } from './db.ts';
 import {
   AuthedRequest,
@@ -19,9 +21,9 @@ export const adminRouter = Router();
 
 // --- Admin Auth Status / First-Run Setup / Login ---
 adminRouter.get('/auth/status', (req: AuthedRequest, res) => {
-  const ownerCount = (db.prepare("SELECT COUNT(*) as c FROM staff_users WHERE role = 'owner'").get() as { c: number }).c;
+  const ownerCount = (db.prepare("SELECT COUNT(*) as c FROM staff_users WHERE role = 'owner' AND is_active = 1").get() as { c: number }).c;
   const envPasscodeSet = Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
-  const needsClaim = ownerCount === 0 && !envPasscodeSet;
+  const needsClaim = ownerCount === 0;
 
   // Check current session
   let staff: any = null;
@@ -37,93 +39,103 @@ adminRouter.get('/auth/status', (req: AuthedRequest, res) => {
   });
 });
 
-adminRouter.post('/auth/claim', rateLimit('admin_claim', 10, 60_000), (req, res) => {
-  const envPasscodeSet = Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
-  if (envPasscodeSet) {
-    return res.status(403).json({ error: 'Admin passcode is managed via environment configuration.' });
-  }
-  const ownerCount = (db.prepare("SELECT COUNT(*) as c FROM staff_users WHERE role = 'owner'").get() as { c: number }).c;
+adminRouter.post('/auth/claim', rateLimit('admin_claim', 15, 60_000), (req, res) => {
+  const ownerCount = (db.prepare("SELECT COUNT(*) as c FROM staff_users WHERE role = 'owner' AND is_active = 1").get() as { c: number }).c;
   if (ownerCount > 0) {
-    return res.status(409).json({ error: 'Store owner account has already been claimed. Please sign in.' });
+    return res.status(409).json({ error: 'Store owner account is already set up. Please sign in.' });
   }
   const parsed = z
     .object({
-      name: z.string().min(2).max(80),
-      email: z.string().email(),
-      password: z.string().min(8).max(120),
+      name: z.string().trim().min(2, 'Please enter an admin name (min 2 characters).').max(80),
+      email: z.string().trim().email('Please enter a valid email address.'),
+      password: z.string().min(8, 'Password must be at least 8 characters.').max(120),
     })
     .safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'Please provide a valid name, email, and password (min 8 chars).' });
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please provide a valid name, email, and password (min 8 chars).' });
   }
 
+  const normalizedEmail = parsed.data.email.toLowerCase();
   const hash = hashPassword(parsed.data.password);
-  const result = db
-    .prepare("INSERT INTO staff_users (name, email, password_hash, role, permissions, is_active) VALUES (?, ?, ?, 'owner', ?, 1)")
-    .run(parsed.data.name.trim(), parsed.data.email.trim().toLowerCase(), hash, JSON.stringify(['*']));
+  const existingByEmail = db.prepare('SELECT id FROM staff_users WHERE email = ?').get(normalizedEmail) as { id: number } | undefined;
 
-  const staffId = Number(result.lastInsertRowid);
+  let staffId: number;
+  if (existingByEmail) {
+    db.prepare(
+      "UPDATE staff_users SET name = ?, password_hash = ?, role = 'owner', permissions = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?"
+    ).run(parsed.data.name, hash, JSON.stringify(['*']), existingByEmail.id);
+    staffId = existingByEmail.id;
+  } else {
+    const result = db
+      .prepare("INSERT INTO staff_users (name, email, password_hash, role, permissions, is_active) VALUES (?, ?, ?, 'owner', ?, 1)")
+      .run(parsed.data.name, normalizedEmail, hash, JSON.stringify(['*']));
+    staffId = Number(result.lastInsertRowid);
+  }
+
   const token = signToken({
     sub: staffId,
-    email: parsed.data.email.trim().toLowerCase(),
+    email: normalizedEmail,
     kind: 'staff',
     role: 'owner',
   });
   setAuthCookie(res, 'zayr_admin_session', token);
-  recordAudit({ id: staffId, email: parsed.data.email, name: parsed.data.name, role: 'owner', permissions: ['*'] }, 'CLAIM_OWNER', 'staff_user', staffId);
+  recordAudit({ id: staffId, email: normalizedEmail, name: parsed.data.name, role: 'owner', permissions: ['*'] }, 'CLAIM_OWNER', 'staff_user', staffId);
 
   res.json({
     token,
-    staff: { id: staffId, name: parsed.data.name, email: parsed.data.email, role: 'owner', permissions: ['*'] },
+    staff: { id: staffId, name: parsed.data.name, email: normalizedEmail, role: 'owner', permissions: ['*'] },
   });
 });
 
-adminRouter.post('/auth/login', rateLimit('admin_login', 15, 60_000), (req, res) => {
+adminRouter.post('/auth/login', rateLimit('admin_login', 20, 60_000), (req, res) => {
   const parsed = z
     .object({
-      email: z.string().email().optional().or(z.literal('')),
+      email: z.string().trim().email().optional().or(z.literal('')),
       password: z.string().min(1),
     })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid credentials payload.' });
+
+  const normalizedEmail = (parsed.data.email || '').trim().toLowerCase();
+
+  if (normalizedEmail) {
+    const row = db
+      .prepare('SELECT * FROM staff_users WHERE lower(email) = ? AND is_active = 1')
+      .get(normalizedEmail) as any;
+    if (row && verifyPassword(parsed.data.password, row.password_hash)) {
+      const token = signToken({ sub: row.id, email: row.email, kind: 'staff', role: row.role });
+      setAuthCookie(res, 'zayr_admin_session', token);
+      recordAudit({ id: row.id, email: row.email, name: row.name, role: row.role, permissions: [] }, 'ADMIN_LOGIN', 'staff_user', row.id);
+      return res.json({
+        token,
+        staff: {
+          id: row.id,
+          name: row.name,
+          email: row.email,
+          role: row.role,
+          permissions: safeJsonParse(row.permissions, []),
+        },
+      });
+    }
+  }
 
   const envPasscode = process.env.ADMIN_PASSCODE?.trim();
   if (envPasscode && parsed.data.password.length === envPasscode.length) {
     const a = Buffer.from(parsed.data.password);
     const b = Buffer.from(envPasscode);
     if (crypto.timingSafeEqual(a, b)) {
-      const email = parsed.data.email?.trim() || 'owner@outfitsbykd.pk';
+      const email = normalizedEmail || 'owner@outfitsbykd.pk';
       const token = signToken({ sub: 0, email, kind: 'staff', role: 'owner' });
       setAuthCookie(res, 'zayr_admin_session', token);
       return res.json({ token, staff: { id: 0, name: 'Store Owner', email, role: 'owner', permissions: ['*'] } });
     }
   }
 
-  if (!parsed.data.email) {
+  if (!normalizedEmail) {
     return res.status(400).json({ error: 'Staff email and password are required.' });
   }
 
-  const row = db
-    .prepare('SELECT * FROM staff_users WHERE email = ? AND is_active = 1')
-    .get(parsed.data.email.trim().toLowerCase()) as any;
-  if (!row || !verifyPassword(parsed.data.password, row.password_hash)) {
-    return res.status(401).json({ error: 'Invalid email or password.' });
-  }
-
-  const token = signToken({ sub: row.id, email: row.email, kind: 'staff', role: row.role });
-  setAuthCookie(res, 'zayr_admin_session', token);
-  recordAudit({ id: row.id, email: row.email, name: row.name, role: row.role, permissions: [] }, 'ADMIN_LOGIN', 'staff_user', row.id);
-
-  res.json({
-    token,
-    staff: {
-      id: row.id,
-      name: row.name,
-      email: row.email,
-      role: row.role,
-      permissions: safeJsonParse(row.permissions, []),
-    },
-  });
+  return res.status(401).json({ error: 'Invalid email or password. Please verify your admin credentials.' });
 });
 
 adminRouter.post('/auth/logout', (_req, res) => {
@@ -133,6 +145,91 @@ adminRouter.post('/auth/logout', (_req, res) => {
 
 // Protect all routes below
 adminRouter.use(requireStaff());
+
+// --- Update Logged-in Admin Name, Email & Password ---
+adminRouter.put('/auth/profile', (req: AuthedRequest, res) => {
+  const parsed = z
+    .object({
+      name: z.string().trim().min(2, 'Admin name must be at least 2 characters.').max(80),
+      email: z.string().trim().email('Enter a valid email address.'),
+      new_password: z.string().min(8, 'New password must be at least 8 characters.').max(120).optional().or(z.literal('')),
+    })
+    .safeParse(req.body);
+
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid admin profile details.' });
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+  const currentId = req.staff!.id;
+
+  const conflict = db
+    .prepare('SELECT id FROM staff_users WHERE lower(email) = ? AND id != ?')
+    .get(normalizedEmail, currentId) as { id: number } | undefined;
+  if (conflict) {
+    return res.status(409).json({ error: 'Another staff member already uses this email.' });
+  }
+
+  let updatedId = currentId;
+  let updatedRole = req.staff!.role;
+  let updatedPerms = req.staff!.permissions;
+
+  if (currentId === 0) {
+    const existingOwner = db.prepare("SELECT * FROM staff_users WHERE role = 'owner' ORDER BY id ASC LIMIT 1").get() as any;
+    if (existingOwner) {
+      updatedId = existingOwner.id;
+      const nextHash = parsed.data.new_password ? hashPassword(parsed.data.new_password) : existingOwner.password_hash;
+      db.prepare("UPDATE staff_users SET name = ?, email = ?, password_hash = ?, updated_at = datetime('now') WHERE id = ?").run(
+        parsed.data.name,
+        normalizedEmail,
+        nextHash,
+        updatedId
+      );
+      updatedPerms = safeJsonParse(existingOwner.permissions, ['*']);
+    } else {
+      if (!parsed.data.new_password) {
+        return res.status(400).json({ error: 'Please enter a new password (min 8 chars) to save your owner account.' });
+      }
+      const resInsert = db
+        .prepare("INSERT INTO staff_users (name, email, password_hash, role, permissions, is_active) VALUES (?, ?, ?, 'owner', ?, 1)")
+        .run(parsed.data.name, normalizedEmail, hashPassword(parsed.data.new_password), JSON.stringify(['*']));
+      updatedId = Number(resInsert.lastInsertRowid);
+      updatedRole = 'owner';
+      updatedPerms = ['*'];
+    }
+  } else {
+    const currentRow = db.prepare('SELECT * FROM staff_users WHERE id = ?').get(currentId) as any;
+    if (!currentRow) return res.status(404).json({ error: 'Staff account not found.' });
+    const nextHash = parsed.data.new_password ? hashPassword(parsed.data.new_password) : currentRow.password_hash;
+    db.prepare("UPDATE staff_users SET name = ?, email = ?, password_hash = ?, updated_at = datetime('now') WHERE id = ?").run(
+      parsed.data.name,
+      normalizedEmail,
+      nextHash,
+      currentId
+    );
+  }
+
+  const token = signToken({ sub: updatedId, email: normalizedEmail, kind: 'staff', role: updatedRole });
+  setAuthCookie(res, 'zayr_admin_session', token);
+  recordAudit(
+    { id: updatedId, email: normalizedEmail, name: parsed.data.name, role: updatedRole, permissions: updatedPerms },
+    'UPDATE_ADMIN_PROFILE',
+    'staff_user',
+    updatedId,
+    parsed.data.new_password ? 'Updated name, email & password' : 'Updated name & email'
+  );
+
+  res.json({
+    token,
+    staff: {
+      id: updatedId,
+      name: parsed.data.name,
+      email: normalizedEmail,
+      role: updatedRole,
+      permissions: updatedPerms,
+    },
+  });
+});
 
 // --- 6.1 Dashboard & 6.11 Analytics ---
 adminRouter.get('/dashboard', (req, res) => {
@@ -374,8 +471,8 @@ adminRouter.post('/products', (req: AuthedRequest, res) => {
     const newId = Number(
       db
         .prepare(
-          `INSERT INTO products (title, slug, description, vendor, product_type, tags, status, seo_title, seo_description, is_featured, is_new, sale_ends_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO products (title, slug, description, vendor, product_type, tags, status, seo_title, seo_description, is_featured, is_new, sale_ends_at, fit_note, care_instructions)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           p.title,
@@ -389,7 +486,9 @@ adminRouter.post('/products', (req: AuthedRequest, res) => {
           p.seo_description || '',
           p.is_featured ? 1 : 0,
           p.is_new ? 1 : 0,
-          p.sale_ends_at || null
+          p.sale_ends_at || null,
+          String(p.fit_note || ''),
+          String(p.care_instructions || '')
         ).lastInsertRowid
     );
 
@@ -456,7 +555,7 @@ adminRouter.put('/products/:id', (req: AuthedRequest, res) => {
     }
 
     db.prepare(
-      `UPDATE products SET title=?, slug=?, description=?, vendor=?, product_type=?, tags=?, status=?, seo_title=?, seo_description=?, is_featured=?, is_new=?, sale_ends_at=?, updated_at=datetime('now') WHERE id=?`
+      `UPDATE products SET title=?, slug=?, description=?, vendor=?, product_type=?, tags=?, status=?, seo_title=?, seo_description=?, is_featured=?, is_new=?, sale_ends_at=?, fit_note=?, care_instructions=?, updated_at=datetime('now') WHERE id=?`
     ).run(
       p.title ?? existing.title,
       p.slug ?? existing.slug,
@@ -470,6 +569,8 @@ adminRouter.put('/products/:id', (req: AuthedRequest, res) => {
       p.is_featured !== undefined ? (p.is_featured ? 1 : 0) : existing.is_featured,
       p.is_new !== undefined ? (p.is_new ? 1 : 0) : existing.is_new,
       p.sale_ends_at !== undefined ? p.sale_ends_at : existing.sale_ends_at,
+      p.fit_note !== undefined ? String(p.fit_note) : (existing.fit_note || ''),
+      p.care_instructions !== undefined ? String(p.care_instructions) : (existing.care_instructions || ''),
       pid
     );
 
@@ -532,8 +633,8 @@ adminRouter.post('/products/:id/duplicate', (req: AuthedRequest, res) => {
     const pid = Number(
       db
         .prepare(
-          `INSERT INTO products (title, slug, description, vendor, product_type, tags, status, seo_title, seo_description, is_featured, is_new)
-           VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, 0, 0)`
+          `INSERT INTO products (title, slug, description, vendor, product_type, tags, status, seo_title, seo_description, is_featured, is_new, fit_note, care_instructions)
+           VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, 0, 0, ?, ?)`
         )
         .run(
           `${orig.title} (Copy)`,
@@ -543,7 +644,9 @@ adminRouter.post('/products/:id/duplicate', (req: AuthedRequest, res) => {
           orig.product_type,
           JSON.stringify(orig.tags),
           orig.seo_title,
-          orig.seo_description
+          orig.seo_description,
+          orig.fit_note || '',
+          orig.care_instructions || ''
         ).lastInsertRowid
     );
     orig.images.forEach((img, idx) =>
@@ -569,9 +672,19 @@ adminRouter.post('/products/:id/duplicate', (req: AuthedRequest, res) => {
 
 adminRouter.delete('/products/:id', (req: AuthedRequest, res) => {
   const pid = Number(req.params.id);
-  db.prepare('DELETE FROM products WHERE id = ?').run(pid);
-  recordAudit(req.staff, 'DELETE_PRODUCT', 'product', pid);
-  res.json({ ok: true });
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return res.status(400).json({ error: 'Invalid product ID.' });
+  }
+  const existing = db.prepare('SELECT id, title FROM products WHERE id = ?').get(pid) as { id: number; title: string } | undefined;
+  if (!existing) {
+    return res.status(404).json({ error: 'Product not found.' });
+  }
+  db.transaction(() => {
+    db.prepare('DELETE FROM back_in_stock_requests WHERE product_id = ?').run(pid);
+    db.prepare('DELETE FROM products WHERE id = ?').run(pid);
+  })();
+  recordAudit(req.staff, 'DELETE_PRODUCT', 'product', pid, existing.title);
+  res.json({ ok: true, id: pid });
 });
 
 adminRouter.post('/products/bulk', (req: AuthedRequest, res) => {
@@ -769,7 +882,7 @@ adminRouter.delete('/collections/:id', (req: AuthedRequest, res) => {
 // --- 6.6 Customers ---
 adminRouter.get('/customers', (_req, res) => {
   const customers = db
-    .prepare('SELECT id, email, name, phone, accepts_marketing, tags, total_spent, orders_count, created_at FROM customers ORDER BY created_at DESC')
+    .prepare('SELECT id, email, name, phone, accepts_marketing, tags, total_spent, orders_count, store_credit, created_at FROM customers ORDER BY created_at DESC')
     .all()
     .map((c: any) => ({ ...c, tags: safeJsonParse(c.tags, []) }));
   res.json({ customers });
@@ -876,28 +989,78 @@ adminRouter.get('/returns', (_req, res) => {
 
 adminRouter.patch('/returns/:id', (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
-  const { status, refund_amount, admin_note } = req.body;
+  const parsed = z
+    .object({
+      status: z.enum(['requested', 'approved', 'rejected', 'refunded']).optional(),
+      refund_amount: z.number().min(0).optional(),
+      admin_note: z.string().max(500).optional(),
+      refund_to_credit: z.boolean().optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid return update payload.' });
+
+  const { status, refund_amount, admin_note, refund_to_credit } = parsed.data;
   const existing = db.prepare('SELECT * FROM returns WHERE id = ?').get(id) as any;
   if (!existing) return res.status(404).json({ error: 'Return request not found.' });
 
-  db.transaction(() => {
-    db.prepare("UPDATE returns SET status = ?, refund_amount = ?, admin_note = ?, updated_at = datetime('now') WHERE id = ?").run(
-      status || existing.status,
-      refund_amount !== undefined ? Number(refund_amount) : existing.refund_amount,
-      admin_note ?? existing.admin_note,
-      id
-    );
-    if (status === 'refunded') {
-      db.prepare("UPDATE orders SET payment_status = 'refunded', updated_at = datetime('now') WHERE id = ?").run(existing.order_id);
-      db.prepare('INSERT INTO order_events (order_id, status, note) VALUES (?, ?, ?)').run(
-        existing.order_id,
-        'refunded',
-        `Return refunded (Rs. ${Number(refund_amount ?? existing.refund_amount).toLocaleString()})`
-      );
-    }
-  })();
+  const nextStatus = status || existing.status;
+  const refundVal = Math.max(0, Math.round(refund_amount !== undefined ? refund_amount : existing.refund_amount));
 
-  recordAudit(req.staff, 'UPDATE_RETURN', 'return', id, status);
+  try {
+    db.transaction(() => {
+      db.prepare("UPDATE returns SET status = ?, refund_amount = ?, admin_note = ?, updated_at = datetime('now') WHERE id = ?").run(
+        nextStatus,
+        refundVal,
+        admin_note ?? existing.admin_note,
+        id
+      );
+      if (nextStatus === 'refunded' && existing.status !== 'refunded') {
+        if (refund_to_credit) {
+          const order = db.prepare('SELECT customer_id, email FROM orders WHERE id = ?').get(existing.order_id) as any;
+          const targetCust = (order?.customer_id
+            ? db.prepare('SELECT id, email FROM customers WHERE id = ?').get(order.customer_id)
+            : db.prepare('SELECT id, email FROM customers WHERE lower(email) = lower(?)').get(existing.customer_email)) as any;
+
+          if (!targetCust) {
+            throw new Error('Customer does not have a registered Store Credit wallet. Issue a bank/JazzCash refund instead.');
+          }
+          db.prepare("UPDATE customers SET store_credit = store_credit + ?, updated_at = datetime('now') WHERE id = ?").run(
+            refundVal,
+            targetCust.id
+          );
+          db.prepare('INSERT INTO order_events (order_id, status, note) VALUES (?, ?, ?)').run(
+            existing.order_id,
+            'refunded',
+            `Credited Rs. ${refundVal.toLocaleString()} to customer Store Credit wallet`
+          );
+        } else {
+          db.prepare("UPDATE orders SET payment_status = 'refunded', updated_at = datetime('now') WHERE id = ?").run(existing.order_id);
+          db.prepare('INSERT INTO order_events (order_id, status, note) VALUES (?, ?, ?)').run(
+            existing.order_id,
+            'refunded',
+            `Return refunded (Rs. ${refundVal.toLocaleString()})`
+          );
+        }
+      }
+    })();
+  } catch (err: any) {
+    return res.status(400).json({ error: err.message || 'Unable to update return request.' });
+  }
+
+  if (nextStatus === 'refunded' || nextStatus === 'approved') {
+    const msg =
+      nextStatus === 'refunded' && refund_to_credit
+        ? `Your return for ${existing.order_number} has been credited Rs. ${refundVal.toLocaleString()} to your Outfits By KD Store Credit wallet.`
+        : `Your return for ${existing.order_number} status is now: ${nextStatus.toUpperCase()}.`;
+    db.prepare('INSERT INTO email_logs (recipient, subject, template, body_preview) VALUES (?, ?, ?, ?)').run(
+      existing.customer_email,
+      `Return Update for ${existing.order_number}`,
+      'return_update',
+      msg
+    );
+  }
+
+  recordAudit(req.staff, 'UPDATE_RETURN', 'return', id, `${nextStatus}${refund_to_credit ? ' (store_credit)' : ''}`);
   res.json({ ok: true });
 });
 
@@ -1029,11 +1192,82 @@ adminRouter.get('/settings', (_req, res) => {
   });
 });
 
+function isSafeImagePath(val: unknown): string {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/uploads/') || s.startsWith('/src/assets/')) return s;
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return s;
+  } catch {
+    // invalid url
+  }
+  return '';
+}
+
+adminRouter.post('/upload', (req: AuthedRequest, res) => {
+  const parsed = z
+    .object({
+      dataUrl: z.string().min(20),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Valid image data is required.' });
+  }
+
+  const match = parsed.data.dataUrl.match(/^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    return res.status(400).json({ error: 'Only JPEG, PNG, WebP, or GIF images are allowed.' });
+  }
+
+  const extMap: Record<string, string> = {
+    jpeg: '.jpg',
+    jpg: '.jpg',
+    png: '.png',
+    webp: '.webp',
+    gif: '.gif',
+  };
+  const ext = extMap[match[1]];
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+    return res.status(400).json({ error: 'Image must be smaller than 5 MB.' });
+  }
+
+  const uploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+
+  const filename = `theme_${Date.now()}_${crypto.randomBytes(8).toString('hex')}${ext}`;
+  const targetPath = path.resolve(uploadsDir, filename);
+  if (!targetPath.startsWith(uploadsDir + path.sep)) {
+    return res.status(400).json({ error: 'Invalid upload path.' });
+  }
+
+  fs.writeFileSync(targetPath, buffer);
+  const url = `/uploads/${filename}`;
+  recordAudit(req.staff, 'UPLOAD_IMAGE', 'media', filename);
+  res.json({ url });
+});
+
+adminRouter.patch('/theme-background', (req: AuthedRequest, res) => {
+  const raw = String(req.body?.bg_image || '').trim();
+  const safeUrl = raw === '' ? '' : isSafeImagePath(raw);
+  if (raw !== '' && !safeUrl) {
+    return res.status(400).json({ error: 'Invalid background image URL.' });
+  }
+  db.prepare("UPDATE site_settings SET bg_image = ?, updated_at = datetime('now') WHERE id = 1").run(safeUrl);
+  recordAudit(req.staff, 'UPDATE_THEME_BACKGROUND', 'site_settings', 1, safeUrl || 'default');
+  res.json({ ok: true, bg_image: safeUrl });
+});
+
 adminRouter.put('/settings', (req: AuthedRequest, res) => {
   const s = req.body;
+  const safeBgImage = s.bg_image !== undefined ? isSafeImagePath(s.bg_image) : undefined;
   db.prepare(
     `UPDATE site_settings SET
       store_name=?, logo_text=?, primary_color=?, secondary_color=?, bg_color=?,
+      bg_image=COALESCE(?, bg_image),
       announcement_messages=?, contact_email=?, contact_phone=?, whatsapp_number=?, address=?,
       tax_percent=?, free_shipping_threshold=?, low_stock_threshold=?,
       popup_enabled=?, popup_title=?, popup_subtitle=?, popup_discount_code=?,
@@ -1045,6 +1279,7 @@ adminRouter.put('/settings', (req: AuthedRequest, res) => {
     s.primary_color,
     s.secondary_color,
     s.bg_color,
+    safeBgImage ?? null,
     JSON.stringify(s.announcement_messages || []),
     s.contact_email,
     s.contact_phone,
@@ -1108,4 +1343,18 @@ adminRouter.post('/staff', requireStaff(['owner']), (req: AuthedRequest, res) =>
   );
   recordAudit(req.staff, 'CREATE_STAFF', 'staff_user', id, `${parsed.data.email} (${parsed.data.role})`);
   res.json({ id });
+});
+
+adminRouter.post('/launch-cleanup', requireStaff(['owner']), (req: AuthedRequest, res) => {
+  const deletedOrders = db.transaction(() => {
+    const info = db
+      .prepare(
+        "DELETE FROM orders WHERE order_number IN ('#1001', '#1002') AND email IN ('ayesha.khan@example.pk', 'bilal.siddiqui@example.pk')"
+      )
+      .run();
+    return info.changes;
+  })();
+
+  recordAudit(req.staff, 'LAUNCH_CLEANUP', 'orders', null, `Removed ${deletedOrders} sample demo order(s)`);
+  res.json({ ok: true, deletedOrders });
 });

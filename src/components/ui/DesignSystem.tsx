@@ -40,14 +40,15 @@ export function Button({
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label?: string;
   error?: string;
+  labelClassName?: string;
 }
 
-export function Input({ label, error, className = '', id, ...rest }: InputProps) {
+export function Input({ label, error, className = '', labelClassName = '', id, ...rest }: InputProps) {
   const inputId = id || (label ? `inp-${label.toLowerCase().replace(/\s+/g, '-')}` : undefined);
   return (
     <div className="w-full space-y-1.5">
       {label && (
-        <label htmlFor={inputId} className="block text-xs font-medium text-[#3F3F46]">
+        <label htmlFor={inputId} className={`block text-xs font-medium text-[#3F3F46] ${labelClassName}`.trim()}>
           {label}
         </label>
       )}

@@ -104,37 +104,35 @@ export function HomePage() {
           case 'hero':
             return (
               <section key={section.id} className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 pt-6">
-                <div className="relative overflow-hidden rounded-lg border border-[#E4E1DA] bg-[#18181B]">
-                  <div className="aspect-[16/10] sm:aspect-[16/8] lg:aspect-[16/7] w-full">
-                    <img
-                      src={section.content?.image || '/src/assets/images/hero_atelier_campaign_1796040730277.jpg'}
-                      alt={section.title}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover object-center"
-                    />
-                  </div>
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent" />
-                  <div className="absolute inset-x-0 bottom-0 p-6 sm:p-10 lg:p-14 flex flex-col items-start gap-4 max-w-3xl">
+                <div className="relative overflow-hidden rounded-lg border border-[#E4E1DA] bg-[#18181B] min-h-[380px] sm:min-h-[440px] lg:min-h-[520px] flex flex-col justify-end">
+                  <img
+                    src={section.content?.image || '/src/assets/images/hero_atelier_campaign_1796040730277.jpg'}
+                    alt={section.title}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 h-full w-full object-cover object-center"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/15" />
+                  <div className="relative z-10 p-5 sm:p-10 lg:p-14 flex flex-col items-start gap-3 sm:gap-4 max-w-3xl">
                     {section.content?.eyebrow && (
-                      <p className="text-xs font-medium uppercase tracking-[0.16em] text-[#E4E1DA]">
+                      <p className="text-[11px] sm:text-xs font-medium uppercase tracking-[0.16em] text-[#E4E1DA]">
                         {section.content.eyebrow}
                       </p>
                     )}
-                    <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-semibold text-white leading-[1.12] [text-wrap:balance]">
+                    <h1 className="font-display text-2xl sm:text-4xl lg:text-5xl font-semibold text-white leading-[1.15] [text-wrap:balance]">
                       {section.title}
                     </h1>
                     <p className="text-sm sm:text-base text-white/85 max-w-xl leading-relaxed">
                       {section.subtitle}
                     </p>
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      <Button size="lg" onClick={() => navigate(section.content?.ctaUrl || '/collections/all')}>
+                    <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-1">
+                      <Button size="md" className="sm:px-7 sm:py-3.5 sm:min-h-[48px]" onClick={() => navigate(section.content?.ctaUrl || '/collections/all')}>
                         <span>{section.content?.ctaText || 'Explore Collection'}</span>
                         <ArrowRight className="h-4 w-4" />
                       </Button>
                       <button
                         type="button"
                         onClick={() => navigate(section.content?.secondaryUrl || '/collections/new-arrivals')}
-                        className="px-5 py-3 text-sm font-medium text-white border border-white/40 rounded-md hover:bg-white/10 transition-colors cursor-pointer"
+                        className="px-4 py-2.5 sm:px-5 sm:py-3 text-sm font-medium text-white border border-white/40 rounded-md hover:bg-white/10 transition-colors cursor-pointer"
                       >
                         {section.content?.secondaryText || 'New Arrivals'}
                       </button>
@@ -173,8 +171,8 @@ export function HomePage() {
                       >
                         <ProductImage src={col.image} alt={col.title} className="h-full w-full transition-transform duration-300 group-hover:scale-105" />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
-                        <div className="absolute bottom-3.5 left-3.5 right-3.5">
-                          <p className="font-display text-base sm:text-lg font-medium text-white">{col.title}</p>
+                        <div className="absolute bottom-2.5 left-2.5 right-2.5 sm:bottom-3.5 sm:left-3.5 sm:right-3.5">
+                          <p className="font-display text-sm sm:text-lg font-medium text-white leading-tight">{col.title}</p>
                           <p className="text-[11px] text-white/75 mt-0.5 line-clamp-1">{col.description}</p>
                         </div>
                       </button>
@@ -199,11 +197,17 @@ export function HomePage() {
                     Shop All Pieces →
                   </button>
                 </div>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-7">
-                  {data.featuredProducts.slice(0, 4).map((product) => (
-                    <ProductCard key={product.id} product={product} />
-                  ))}
-                </div>
+                {data.featuredProducts.length === 0 ? (
+                  <div className="rounded-lg border border-[#E4E1DA] bg-white p-8 text-center text-sm text-[#52525B]">
+                    New seasonal pieces are being added soon.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-7">
+                    {data.featuredProducts.slice(0, 4).map((product) => (
+                      <ProductCard key={product.id} product={product} />
+                    ))}
+                  </div>
+                )}
               </section>
             );
 
@@ -247,11 +251,17 @@ export function HomePage() {
                     onChange={(id) => setCatalogTab(id as 'new' | 'best')}
                   />
                 </div>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-7">
-                  {(catalogTab === 'new' ? data.newArrivals : data.bestSellers).slice(0, 4).map((product) => (
-                    <ProductCard key={product.id} product={product} />
-                  ))}
-                </div>
+                {(catalogTab === 'new' ? data.newArrivals : data.bestSellers).length === 0 ? (
+                  <div className="rounded-lg border border-[#E4E1DA] bg-white p-8 text-center text-sm text-[#52525B]">
+                    No products available in this section yet.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-7">
+                    {(catalogTab === 'new' ? data.newArrivals : data.bestSellers).slice(0, 4).map((product) => (
+                      <ProductCard key={product.id} product={product} />
+                    ))}
+                  </div>
+                )}
               </section>
             );
 
@@ -369,7 +379,7 @@ export function HomePage() {
                     <h2 className="font-display text-2xl font-semibold text-[#18181B]">{section.title}</h2>
                     <p className="text-sm text-[#52525B]">{section.subtitle}</p>
                   </div>
-                  <form onSubmit={handleNewsletter} className="flex w-full md:w-auto gap-2">
+                  <form onSubmit={handleNewsletter} className="flex flex-col sm:flex-row w-full md:w-auto gap-2">
                     <input
                       type="email"
                       required

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, MapPin, MessageCircle, Package, RotateCcw, Trash2, Truck } from 'lucide-react';
+import { CheckCircle2, MapPin, MessageCircle, Package, RotateCcw, Trash2, Truck, Wallet } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { apiFetch } from '../utils/api';
 import { formatMoney } from '../utils/format';
@@ -20,6 +20,7 @@ export function AccountPage() {
   const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
   const [wishlistProducts, setWishlistProducts] = useState<Product[]>([]);
   const [returns, setReturns] = useState<ReturnRequest[]>([]);
+  const [walletBalance, setWalletBalance] = useState<number>(customer?.store_credit || 0);
 
   // New Address Form
   const [addrName, setAddrName] = useState('');
@@ -40,6 +41,7 @@ export function AccountPage() {
       setAddresses(res.addresses || []);
       setWishlistProducts(res.wishlistProducts || []);
       setReturns(res.returns || []);
+      if (typeof res.store_credit === 'number') setWalletBalance(res.store_credit);
     } catch {
       // ignore
     }
@@ -195,9 +197,16 @@ export function AccountPage() {
             {customer.email} · {orders.length} order(s)
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={logoutCustomer}>
-          Sign Out
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-2 rounded-md border border-[#14452F]/25 bg-[#14452F]/5 px-3 py-1.5 text-xs">
+            <Wallet className="h-3.5 w-3.5 text-[#14452F]" />
+            <span className="text-[#52525B]">Store Credit:</span>
+            <strong className="font-semibold text-[#14452F] tabular-nums">{formatMoney(walletBalance, currency)}</strong>
+          </div>
+          <Button variant="outline" size="sm" onClick={logoutCustomer}>
+            Sign Out
+          </Button>
+        </div>
       </div>
 
       <Tabs
@@ -625,9 +634,9 @@ export function StaticContentPage({ slug }: { slug: string }) {
   const { settings, showToast } = useStore();
   const [page, setPage] = useState<StaticPage | null>(null);
   const [cName, setCName] = useState('');
-  const [cEmail, setCEmail] = useState('');
   const [cPhone, setCPhone] = useState('');
   const [cMsg, setCMsg] = useState('');
+  const [lastWaUrl, setLastWaUrl] = useState('');
 
   useEffect(() => {
     if (slug === 'contact') {
@@ -640,32 +649,51 @@ export function StaticContentPage({ slug }: { slug: string }) {
   }, [slug]);
 
   if (slug === 'contact') {
+    const handleContactSubmit = (e: React.FormEvent) => {
+      e.preventDefault();
+      const name = cName.trim();
+      const phone = cPhone.trim();
+      const message = cMsg.trim();
+      if (!name || !phone || !message) return;
+
+      const text = `Assalam-o-Alaikum Outfits By KD!\n\nName: ${name}\nPhone: ${phone}\nMessage: ${message}`;
+      const waUrl = `https://wa.me/923709317114?text=${encodeURIComponent(text)}`;
+      setLastWaUrl(waUrl);
+
+      // Open WhatsApp in a new tab synchronously inside user submit gesture without window.open
+      const link = document.createElement('a');
+      link.href = waUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      apiFetch('/api/contact', {
+        method: 'POST',
+        body: JSON.stringify({ name, phone, message }),
+      }).catch(() => {});
+
+      showToast('Opening WhatsApp with your message...', 'success');
+      setCName('');
+      setCPhone('');
+      setCMsg('');
+    };
+
     return (
       <div className="mx-auto max-w-4xl px-4 py-12 space-y-10">
         <div className="space-y-2 border-b border-[#E4E1DA] pb-4">
           <h1 className="font-display text-3xl font-semibold">Contact Outfits By KD</h1>
-          <p className="text-sm text-[#52525B]">Reach our Lahore workshop for bespoke sizing, order inquiries, or wholesale.</p>
+          <p className="text-sm text-[#52525B]">Reach our Lahore workshop directly on WhatsApp for bespoke sizing, order inquiries, or wholesale.</p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
           <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              await apiFetch('/api/contact', {
-                method: 'POST',
-                body: JSON.stringify({ name: cName, email: cEmail, phone: cPhone, message: cMsg }),
-              });
-              showToast('Message received by studio concierge', 'success');
-              setCName('');
-              setCEmail('');
-              setCPhone('');
-              setCMsg('');
-            }}
+            onSubmit={handleContactSubmit}
             className="md:col-span-7 rounded-lg border border-[#E4E1DA] bg-white p-6 space-y-4"
           >
-            <Input label="Name" required value={cName} onChange={(e) => setCName(e.target.value)} />
-            <Input label="Email" type="email" required value={cEmail} onChange={(e) => setCEmail(e.target.value)} />
-            <Input label="Phone / WhatsApp" value={cPhone} onChange={(e) => setCPhone(e.target.value)} />
+            <Input label="Name" required value={cName} onChange={(e) => setCName(e.target.value)} placeholder="Your full name" />
+            <Input label="Phone / WhatsApp" type="tel" required value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="0300-1234567" />
             <div>
               <label className="block text-xs font-medium text-[#3F3F46] mb-1">Message</label>
               <textarea
@@ -673,10 +701,28 @@ export function StaticContentPage({ slug }: { slug: string }) {
                 rows={4}
                 value={cMsg}
                 onChange={(e) => setCMsg(e.target.value)}
+                placeholder="How can our studio assist you?"
                 className="w-full rounded border border-[#D6D2C9] px-3 py-2 text-sm"
               />
             </div>
-            <Button type="submit">Send Inquiry</Button>
+            <Button type="submit" className="w-full sm:w-auto">
+              <MessageCircle className="h-4 w-4" />
+              <span>Send via WhatsApp</span>
+            </Button>
+
+            {lastWaUrl && (
+              <div className="rounded-md border border-[#14452F]/25 bg-[#14452F]/5 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[#3F3F46]">WhatsApp didn&apos;t open automatically?</span>
+                <a
+                  href={lastWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-[#14452F] underline"
+                >
+                  Open WhatsApp Chat →
+                </a>
+              </div>
+            )}
           </form>
 
           <div className="md:col-span-5 space-y-4">
@@ -687,11 +733,12 @@ export function StaticContentPage({ slug }: { slug: string }) {
               </div>
               <p className="text-xs text-[#52525B]">{settings?.address}</p>
               <p className="text-xs text-[#52525B]">Mon – Sat: 11:00 AM – 8:00 PM PKT</p>
-              <p className="text-xs text-[#52525B]">{settings?.contact_phone}</p>
+              <p className="text-xs text-[#52525B]">{settings?.contact_phone || '+923709317114'}</p>
+              <p className="text-xs text-[#52525B]">{settings?.contact_email || 'mansoorbalti112@gmail.com'}</p>
               <a
-                href={`https://wa.me/${settings?.whatsapp_number || '923004128900'}`}
+                href="https://wa.me/923709317114"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 text-xs font-semibold text-[#14452F] hover:underline pt-2"
               >
                 <MessageCircle className="h-4 w-4" />

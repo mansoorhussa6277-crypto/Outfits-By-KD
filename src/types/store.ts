@@ -50,6 +50,8 @@ export interface Product {
   is_featured: number;
   is_new: number;
   sale_ends_at?: string | null;
+  fit_note?: string;
+  care_instructions?: string;
   created_at: string;
   updated_at: string;
   images: ProductImage[];
@@ -108,6 +110,7 @@ export interface SiteSettings {
   primary_color: string;
   secondary_color: string;
   bg_color: string;
+  bg_image?: string;
   announcement_messages: string[];
   contact_email: string;
   contact_phone: string;
@@ -215,6 +218,7 @@ export interface Order {
   discount_total: number;
   shipping_total: number;
   tax_total: number;
+  credit_used?: number;
   total: number;
   payment_method: string;
   payment_status: 'pending' | 'paid' | 'failed' | 'refunded';
@@ -239,6 +243,7 @@ export interface CustomerUser {
   tags: string[];
   total_spent: number;
   orders_count: number;
+  store_credit?: number;
   created_at: string;
 }
 

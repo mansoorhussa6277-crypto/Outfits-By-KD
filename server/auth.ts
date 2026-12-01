@@ -1,11 +1,29 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import type { Request, Response, NextFunction } from 'express';
 import { db } from './db.ts';
 
-const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+function loadOrCreateFallbackSecret(): string {
+  const secretPath = path.resolve(process.cwd(), 'data', '.session_secret');
+  try {
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const created = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(path.dirname(secretPath), { recursive: true });
+    fs.writeFileSync(secretPath, created, { mode: 0o600 });
+    return created;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const FALLBACK_SECRET = loadOrCreateFallbackSecret();
 
 function getSigningSecret(): string {
-  return process.env.SESSION_SECRET || EPHEMERAL_SECRET;
+  return process.env.SESSION_SECRET || FALLBACK_SECRET;
 }
 
 export function hashPassword(password: string): string {

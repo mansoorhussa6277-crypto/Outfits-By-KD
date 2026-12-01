@@ -111,6 +111,8 @@ export function hydrateProducts(productIds?: number[], includeNonActive = false)
     is_featured: row.is_featured,
     is_new: row.is_new,
     sale_ends_at: row.sale_ends_at,
+    fit_note: row.fit_note || '',
+    care_instructions: row.care_instructions || '',
     created_at: row.created_at,
     updated_at: row.updated_at,
     images: imagesMap.get(row.id) || [],

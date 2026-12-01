@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, Check, Heart, MessageCircle, Minus, Plus, Ruler, Share2, ShieldCheck, Truck, ZoomIn } from 'lucide-react';
+import { Bell, Check, Heart, MessageCircle, Minus, Plus, Ruler, Share2, ShieldCheck, Sparkles, Truck, ZoomIn } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { apiFetch } from '../utils/api';
 import { formatMoney } from '../utils/format';
@@ -37,6 +37,7 @@ export function ProductPage({ slug }: { slug: string }) {
   const {
     navigate,
     addToCart,
+    setAppliedDiscountCode,
     wishlistIds,
     toggleWishlist,
     recordProductView,
@@ -64,6 +65,7 @@ export function ProductPage({ slug }: { slug: string }) {
   const [quantity, setQuantity] = useState(1);
 
   const [sizeChartOpen, setSizeChartOpen] = useState(false);
+  const [sizeUnit, setSizeUnit] = useState<'in' | 'cm'>('in');
   const [estimateCity, setEstimateCity] = useState('Lahore');
   const [bisContact, setBisContact] = useState('');
   const [bisSent, setBisSent] = useState(false);
@@ -406,17 +408,24 @@ export function ProductPage({ slug }: { slug: string }) {
             )}
           </div>
 
-          {/* Stock Urgency Indicator */}
-          <div className="text-xs font-medium">
-            {!inStock ? (
-              <span className="text-[#B91C1C]">Sold out in this combination</span>
-            ) : stockCount <= 5 ? (
-              <span className="text-[#92400E]">Only {stockCount} left in stock — ready to dispatch</span>
-            ) : (
-              <span className="text-[#14452F] inline-flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5" />
-                In stock & ready for same-day Lahore dispatch
-              </span>
+          {/* Stock Urgency & Fit Note */}
+          <div className="space-y-2">
+            <div className="text-xs font-medium">
+              {!inStock ? (
+                <span className="text-[#B91C1C]">Sold out in this combination</span>
+              ) : stockCount <= 5 ? (
+                <span className="text-[#92400E]">Only {stockCount} left in stock — ready to dispatch</span>
+              ) : (
+                <span className="text-[#14452F] inline-flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5" />
+                  In stock & ready for same-day Lahore dispatch
+                </span>
+              )}
+            </div>
+            {product.fit_note && (
+              <p className="rounded bg-[#F2F0EB] px-3 py-2 text-xs text-[#3F3F46] leading-relaxed">
+                <strong className="text-[#18181B]">Fit Note:</strong> {product.fit_note}
+              </p>
             )}
           </div>
 
@@ -516,7 +525,7 @@ export function ProductPage({ slug }: { slug: string }) {
             </button>
             <span className="text-[#D6D2C9]">·</span>
             <a
-              href={`https://wa.me/${settings?.whatsapp_number || '923004128900'}?text=${whatsappText}`}
+              href={`https://wa.me/${settings?.whatsapp_number || '923709317114'}?text=${whatsappText}`}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 text-xs font-medium text-[#14452F] hover:underline"
@@ -565,7 +574,7 @@ export function ProductPage({ slug }: { slug: string }) {
                   <ul className="list-disc pl-4 space-y-1">
                     <li>Atelier SKU: {activeVariant?.sku}</li>
                     <li>Garment Weight: {activeVariant?.weight || 0.5} kg</li>
-                    <li>Pre-shrunk studio wash; cold gentle cycle or dry clean recommended.</li>
+                    <li>{product.care_instructions || 'Pre-shrunk studio wash; cold gentle cycle or dry clean recommended.'}</li>
                   </ul>
                 ),
               },
@@ -573,17 +582,73 @@ export function ProductPage({ slug }: { slug: string }) {
                 title: 'Shipping & 14-Day Returns',
                 content: (
                   <p>
-                    Cash on Delivery available across Pakistan via Leopards, TCS, Trax & PostEx. Unworn pieces with tags may be exchanged or refunded within 14 days.
+                    Cash on Delivery available across Pakistan via Leopards, TCS, Trax & PostEx. Unworn pieces with tags may be exchanged for free or credited to your Outfits By KD wallet within 14 days.
                   </p>
                 ),
               },
             ]}
           />
 
-          <div className="flex items-center gap-2 text-xs text-[#52525B]">
-            <ShieldCheck className="h-4 w-4 text-[#14452F]" />
-            <span>100% Authentic Outfits By KD Guarantee · Secure Checkout</span>
+          {/* Studio Trust Guarantees */}
+          <div className="grid grid-cols-3 gap-2 rounded-md border border-[#E4E1DA] bg-white p-3 text-center text-[11px] text-[#3F3F46]">
+            <div className="space-y-1">
+              <ShieldCheck className="h-4 w-4 mx-auto text-[#14452F]" />
+              <p className="font-medium text-[#18181B]">Open-Parcel COD</p>
+              <p className="text-[10px] text-[#71717A]">Verify before paying</p>
+            </div>
+            <div className="space-y-1 border-x border-[#E4E1DA] px-1">
+              <Truck className="h-4 w-4 mx-auto text-[#14452F]" />
+              <p className="font-medium text-[#18181B]">14-Day Exchange</p>
+              <p className="text-[10px] text-[#71717A]">Free size swap</p>
+            </div>
+            <div className="space-y-1">
+              <Check className="h-4 w-4 mx-auto text-[#14452F]" />
+              <p className="font-medium text-[#18181B]">Pre-Shrunk</p>
+              <p className="text-[10px] text-[#71717A]">Studio enzyme wash</p>
+            </div>
           </div>
+
+          {/* Complete the Look Bundle */}
+          {(() => {
+            const bundlePartner = related.find((r) => r.variants.some((v) => v.stock_quantity > 0));
+            const partnerVariant = bundlePartner?.variants.find((v) => v.stock_quantity > 0);
+            if (!bundlePartner || !partnerVariant || !activeVariant || !inStock) return null;
+            const bundleRaw = price + partnerVariant.price;
+            const bundleDiscounted = bundleRaw >= 8000 ? Math.round(bundleRaw * 0.9) : bundleRaw;
+            return (
+              <div className="rounded-lg border border-[#14452F]/25 bg-[#F2F0EB]/70 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#14452F]">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Complete the Look · Save 10%
+                  </span>
+                  <span className="font-mono text-[11px] bg-white border border-[#D6D2C9] px-2 py-0.5 rounded">LOOK10</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <ProductImage src={bundlePartner.images[0]?.url} alt={bundlePartner.title} className="h-14 w-14 rounded border border-[#E4E1DA] shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[#18181B] truncate">Pair with {bundlePartner.title}</p>
+                    <p className="text-[11px] text-[#52525B]">
+                      {partnerVariant.option1} {partnerVariant.option2 ? `· ${partnerVariant.option2}` : ''} · {formatMoney(partnerVariant.price, currency)}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="w-full"
+                  onClick={async () => {
+                    await addToCart(product, activeVariant, 1, false);
+                    await addToCart(bundlePartner, partnerVariant, 1, true);
+                    setAppliedDiscountCode('LOOK10');
+                    showToast('Bundle added & LOOK10 (10% off) applied!', 'success');
+                  }}
+                >
+                  Add Both Pieces · {formatMoney(bundleDiscounted, currency)}
+                </Button>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
@@ -765,33 +830,101 @@ export function ProductPage({ slug }: { slug: string }) {
         </div>
       </Modal>
 
-      {/* Size Chart Popup */}
-      <Modal open={sizeChartOpen} onClose={() => setSizeChartOpen(false)} title="Atelier Size Guide (Inches)" maxWidth="max-w-lg">
-        <table className="w-full text-left text-xs border-collapse tabular-nums">
-          <thead>
-            <tr className="border-b border-[#E4E1DA] text-[#71717A]">
-              <th className="py-2">Size</th>
-              <th className="py-2">Chest</th>
-              <th className="py-2">Shoulder</th>
-              <th className="py-2">Length</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#E4E1DA]">
-            {[
-              ['S', '40"', '17.5"', '40"'],
-              ['M', '42"', '18.25"', '41.5"'],
-              ['L', '44"', '19"', '43"'],
-              ['XL', '46.5"', '19.75"', '44.5"'],
-            ].map((row) => (
-              <tr key={row[0]}>
-                <td className="py-2.5 font-semibold">{row[0]}</td>
-                <td className="py-2.5">{row[1]}</td>
-                <td className="py-2.5">{row[2]}</td>
-                <td className="py-2.5">{row[3]}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {/* Size Chart Popup (Category-Aware: Footwear vs Apparel with Inches/CM Toggle) */}
+      <Modal
+        open={sizeChartOpen}
+        onClose={() => setSizeChartOpen(false)}
+        title={product.product_type.toLowerCase().includes('footwear') ? 'Peshawari Footwear Size Guide' : 'Atelier Garment Size Guide'}
+        maxWidth="max-w-lg"
+      >
+        {product.product_type.toLowerCase().includes('footwear') ? (
+          <div className="space-y-3">
+            <p className="text-xs text-[#52525B]">
+              Measure from heel to longest toe while standing. If between sizes, choose the larger EU size.
+            </p>
+            <table className="w-full text-left text-xs border-collapse tabular-nums">
+              <thead>
+                <tr className="border-b border-[#E4E1DA] text-[#71717A]">
+                  <th className="py-2">EU Size</th>
+                  <th className="py-2">UK Size</th>
+                  <th className="py-2">US Size</th>
+                  <th className="py-2">Foot Length</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E4E1DA]">
+                {[
+                  ['40', '6.5', '7.5', '25.4 cm'],
+                  ['41', '7.5', '8.5', '26.0 cm'],
+                  ['42', '8.5', '9.5', '26.7 cm'],
+                  ['43', '9.5', '10.5', '27.3 cm'],
+                  ['44', '10.5', '11.5', '28.0 cm'],
+                ].map((row) => (
+                  <tr key={row[0]}>
+                    <td className="py-2.5 font-semibold">{row[0]}</td>
+                    <td className="py-2.5">{row[1]}</td>
+                    <td className="py-2.5">{row[2]}</td>
+                    <td className="py-2.5">{row[3]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs text-[#52525B]">Garment measurements (measured flat across piece)</p>
+              <div className="inline-flex rounded border border-[#D6D2C9] bg-[#F2F0EB] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSizeUnit('in')}
+                  className={`px-2.5 py-1 rounded cursor-pointer ${sizeUnit === 'in' ? 'bg-white font-semibold text-[#18181B]' : 'text-[#52525B]'}`}
+                >
+                  Inches
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSizeUnit('cm')}
+                  className={`px-2.5 py-1 rounded cursor-pointer ${sizeUnit === 'cm' ? 'bg-white font-semibold text-[#18181B]' : 'text-[#52525B]'}`}
+                >
+                  CM
+                </button>
+              </div>
+            </div>
+            <table className="w-full text-left text-xs border-collapse tabular-nums">
+              <thead>
+                <tr className="border-b border-[#E4E1DA] text-[#71717A]">
+                  <th className="py-2">Size</th>
+                  <th className="py-2">Chest</th>
+                  <th className="py-2">Shoulder</th>
+                  <th className="py-2">Length</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E4E1DA]">
+                {(sizeUnit === 'in'
+                  ? [
+                      ['S', '40"', '17.5"', '40"'],
+                      ['M', '42"', '18.25"', '41.5"'],
+                      ['L', '44"', '19"', '43"'],
+                      ['XL', '46.5"', '19.75"', '44.5"'],
+                    ]
+                  : [
+                      ['S', '101.6 cm', '44.5 cm', '101.6 cm'],
+                      ['M', '106.7 cm', '46.4 cm', '105.4 cm'],
+                      ['L', '111.8 cm', '48.3 cm', '109.2 cm'],
+                      ['XL', '118.1 cm', '50.2 cm', '113.0 cm'],
+                    ]
+                ).map((row) => (
+                  <tr key={row[0]}>
+                    <td className="py-2.5 font-semibold">{row[0]}</td>
+                    <td className="py-2.5">{row[1]}</td>
+                    <td className="py-2.5">{row[2]}</td>
+                    <td className="py-2.5">{row[3]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Modal>
     </div>
   );

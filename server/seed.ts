@@ -47,10 +47,157 @@ function migrateLegacyBrand() {
   }
 }
 
+function resetAdminOwnerOnce() {
+  const done = db.prepare("SELECT 1 FROM schema_migrations WHERE key = 'admin_owner_reset_v1'").get();
+  if (done) return;
+  db.transaction(() => {
+    db.prepare("DELETE FROM staff_users WHERE role = 'owner'").run();
+    db.prepare("INSERT INTO schema_migrations (key) VALUES ('admin_owner_reset_v1')").run();
+  })();
+}
+
+function ensureEnhancementSeeds() {
+  db.prepare(
+    `INSERT OR IGNORE INTO discounts (code, type, value, min_order, usage_limit, used_count, per_customer_limit, starts_at, ends_at, applies_to, is_active)
+     VALUES ('LOOK10', 'percentage', 10, 8000, NULL, 0, 5, NULL, NULL, 'all', 1)`
+  ).run();
+
+  const fitCareMap: Record<string, { fit: string; care: string }> = {
+    'gulberg-ivory-egyptian-cotton-kurta': {
+      fit: 'Tailored relaxed silhouette. True to chest chart; model is 6\'0" wearing Medium.',
+      care: 'Machine wash cold gentle cycle with mild detergent. Line dry in shade; warm steam iron.',
+    },
+    'margalla-forest-linen-overshirt': {
+      fit: 'Structured boxy layer cut to sit cleanly over tees or kurtas. Take your true size.',
+      care: 'Hand wash or gentle cold wash. Avoid tumble drying to preserve natural flax texture.',
+    },
+    'swat-handwoven-pashmina-shawl': {
+      fit: 'Generous 2.5m × 1.1m drape suitable for formal evening wear and winter layering.',
+      care: 'Dry clean only. Store folded in a breathable cotton muslin pouch away from direct sunlight.',
+    },
+    'peshawar-burnished-leather-chappal': {
+      fit: 'Standard EU sizing (40–44) with memory-foam footbed. If between sizes, size up.',
+      care: 'Wipe with dry soft cloth after wear. Condition full-grain leather every 60 days.',
+    },
+    'clifton-relaxed-linen-set': {
+      fit: 'Easy coastal drape with elastic drawstring waist. True to size for relaxed summer comfort.',
+      care: 'Cold wash separately inside-out. Steam while slightly damp for a crisp finish.',
+    },
+    'karachi-poplin-mandarin-shirt': {
+      fit: 'Modern slim-regular studio block with curved hem. Fits cleanly tucked or untucked.',
+      care: 'Machine wash 30°C. Hang on wooden hanger immediately and press with medium heat.',
+    },
+    'shalimar-structured-wool-waistcoat': {
+      fit: 'Close-to-body tailored torso with adjustable back cinch. Wear over your kurta size.',
+      care: 'Dry clean only. Brush lightly with a soft garment brush after wear.',
+    },
+    'multan-canvas-studio-tote': {
+      fit: 'Fits up to 16-inch laptops with reinforced bridle leather shoulder straps.',
+      care: 'Spot clean canvas with damp cloth and mild soap. Keep leather straps dry.',
+    },
+  };
+
+  const updateFitCare = db.prepare(
+    "UPDATE products SET fit_note = CASE WHEN fit_note = '' THEN ? ELSE fit_note END, care_instructions = CASE WHEN care_instructions = '' THEN ? ELSE care_instructions END WHERE slug = ?"
+  );
+  db.transaction(() => {
+    for (const [slug, info] of Object.entries(fitCareMap)) {
+      updateFitCare.run(info.fit, info.care, slug);
+    }
+    db.prepare(
+      "UPDATE products SET fit_note = 'True-to-size Lahore studio tailoring.' WHERE fit_note = ''"
+    ).run();
+    db.prepare(
+      "UPDATE products SET care_instructions = 'Cold gentle wash or dry clean recommended; line dry in shade.' WHERE care_instructions = ''"
+    ).run();
+  })();
+
+  if (!db.prepare("SELECT 1 FROM schema_migrations WHERE key = 'whatsapp_923709317114_v1'").get()) {
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE site_settings
+        SET whatsapp_number = CASE WHEN whatsapp_number = '923004128900' OR whatsapp_number = '' THEN '923709317114' ELSE whatsapp_number END,
+            contact_phone = CASE WHEN contact_phone = '+92 300 4128900' THEN '+92 370 9317114' ELSE contact_phone END,
+            social_links = REPLACE(social_links, '923004128900', '923709317114'),
+            updated_at = datetime('now')
+        WHERE id = 1
+      `).run();
+      db.prepare("INSERT INTO schema_migrations (key) VALUES ('whatsapp_923709317114_v1')").run();
+    })();
+  }
+
+  if (!db.prepare("SELECT 1 FROM schema_migrations WHERE key = 'demo_orders_cleared_v1'").get()) {
+    db.transaction(() => {
+      db.prepare(
+        "DELETE FROM orders WHERE order_number IN ('#1001', '#1002') AND email IN ('ayesha.khan@example.pk', 'bilal.siddiqui@example.pk')"
+      ).run();
+      db.prepare("INSERT INTO schema_migrations (key) VALUES ('demo_orders_cleared_v1')").run();
+    })();
+  }
+
+  if (!db.prepare("SELECT 1 FROM schema_migrations WHERE key = 'card_gateway_off_v1'").get()) {
+    db.transaction(() => {
+      const row = db.prepare('SELECT payment_methods FROM site_settings WHERE id = 1').get() as { payment_methods?: string } | undefined;
+      if (row?.payment_methods) {
+        try {
+          const pm = JSON.parse(row.payment_methods);
+          pm.card = false;
+          db.prepare("UPDATE site_settings SET payment_methods = ?, updated_at = datetime('now') WHERE id = 1").run(JSON.stringify(pm));
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+      db.prepare("INSERT INTO schema_migrations (key) VALUES ('card_gateway_off_v1')").run();
+    })();
+  }
+  if (!db.prepare("SELECT 1 FROM schema_migrations WHERE key = 'contact_mansoor_v1'").get()) {
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE site_settings
+        SET contact_email = 'mansoorbalti112@gmail.com',
+            contact_phone = '+923709317114',
+            whatsapp_number = '923709317114',
+            social_links = REPLACE(social_links, '923004128900', '923709317114'),
+            updated_at = datetime('now')
+        WHERE id = 1
+      `).run();
+      db.prepare("INSERT INTO schema_migrations (key) VALUES ('contact_mansoor_v1')").run();
+    })();
+  }
+
+  if (!db.prepare("SELECT 1 FROM schema_migrations WHERE key = 'dummy_products_removed_v1'").get()) {
+    const dummySlugs = [
+      'gulberg-ivory-egyptian-cotton-kurta',
+      'margalla-forest-linen-overshirt',
+      'swat-handwoven-pashmina-shawl',
+      'peshawar-burnished-leather-chappal',
+      'clifton-relaxed-linen-set',
+      'karachi-poplin-mandarin-shirt',
+      'shalimar-structured-wool-waistcoat',
+      'multan-canvas-studio-tote',
+    ];
+    db.transaction(() => {
+      const placeholders = dummySlugs.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT id FROM products WHERE slug IN (${placeholders})`).all(...dummySlugs) as Array<{ id: number }>;
+      for (const r of rows) {
+        const variantIds = (db.prepare('SELECT id FROM product_variants WHERE product_id = ?').all(r.id) as Array<{ id: number }>).map((v) => v.id);
+        for (const vid of variantIds) {
+          db.prepare('DELETE FROM stock_history WHERE variant_id = ?').run(vid);
+        }
+        db.prepare('DELETE FROM back_in_stock_requests WHERE product_id = ?').run(r.id);
+        db.prepare('DELETE FROM products WHERE id = ?').run(r.id);
+      }
+      db.prepare("INSERT INTO schema_migrations (key) VALUES ('dummy_products_removed_v1')").run();
+    })();
+  }
+}
+
 export function seedDatabaseIfEmpty() {
   migrateLegacyBrand();
-  const existingCount = (db.prepare('SELECT COUNT(*) as c FROM products').get() as { c: number }).c;
-  if (existingCount > 0) return;
+  resetAdminOwnerOnce();
+  ensureEnhancementSeeds();
+  const hasSettings = (db.prepare('SELECT COUNT(*) as c FROM site_settings').get() as { c: number }).c > 0;
+  if (hasSettings) return;
 
   const saleEndsAt = new Date(Date.now() + 1000 * 60 * 60 * 72).toISOString();
 
@@ -75,14 +222,14 @@ export function seedDatabaseIfEmpty() {
       'Cash on Delivery available nationwide · 14-day studio exchange guarantee',
       'Use code WELCOME10 for 10% off your first tailored order'
     ]),
-    'concierge@outfitsbykd.pk',
-    '+92 300 4128900',
-    '923004128900',
+    'mansoorbalti112@gmail.com',
+    '+923709317114',
+    '923709317114',
     '42-B Gulberg III, MM Alam Road, Lahore, Pakistan',
     JSON.stringify({
       instagram: 'https://instagram.com/outfitsbykd',
       facebook: 'https://facebook.com/outfitsbykd',
-      whatsapp: 'https://wa.me/923004128900'
+      whatsapp: 'https://wa.me/923709317114'
     }),
     'PKR',
     0,
@@ -99,7 +246,7 @@ export function seedDatabaseIfEmpty() {
       jazzcash: true,
       easypaisa: true,
       bank_transfer: true,
-      card: true
+      card: false
     })
   );
 
@@ -149,200 +296,31 @@ export function seedDatabaseIfEmpty() {
   insertMenuItem.run(footerHelpId, null, 'FAQ & Sizing', '/pages/faq', 4, null);
   insertMenuItem.run(footerHelpId, null, 'Contact Studio', '/pages/contact', 5, null);
 
-  // 3. Products, Images, Options & Variants
-  const seedProducts = [
-    {
-      title: 'Gulberg Ivory Egyptian Cotton Kurta',
-      slug: 'gulberg-ivory-egyptian-cotton-kurta',
-      description:
-        'Cut from long-staple Egyptian cotton with a crisp mandarin collar, concealed side-seam pockets, and hand-turned mother-of-pearl buttons. Breathable for warm Lahore afternoons and structured enough for evening gatherings.',
-      vendor: 'Outfits By KD',
-      product_type: 'Kurtas',
-      tags: ['summer', 'cotton', 'kurta', 'bestseller'],
-      is_featured: 1,
-      is_new: 1,
-      sale_ends_at: saleEndsAt,
-      images: [
-        { url: '/src/assets/images/product_kurta_ivory_1796040730669.jpg', alt: 'Gulberg Ivory Egyptian Cotton Kurta front view' },
-        { url: '/src/assets/images/collection_summer_edit_1796040732728.jpg', alt: 'Folded cotton kurta textile detail' },
-      ],
-      options: [
-        { name: 'Size', values: ['S', 'M', 'L', 'XL'] },
-        { name: 'Color', values: ['Ivory', 'Sandstone'] },
-      ],
-      variants: [
-        { sku: 'ZA-KUR-IVR-S', price: 6850, compare_at_price: 7950, cost: 3400, stock: 12, weight: 0.45, o1: 'S', o2: 'Ivory' },
-        { sku: 'ZA-KUR-IVR-M', price: 6850, compare_at_price: 7950, cost: 3400, stock: 3, weight: 0.48, o1: 'M', o2: 'Ivory' },
-        { sku: 'ZA-KUR-IVR-L', price: 6850, compare_at_price: 7950, cost: 3400, stock: 9, weight: 0.5, o1: 'L', o2: 'Ivory' },
-        { sku: 'ZA-KUR-IVR-XL', price: 6850, compare_at_price: 7950, cost: 3400, stock: 0, weight: 0.52, o1: 'XL', o2: 'Ivory' },
-        { sku: 'ZA-KUR-SND-M', price: 7150, compare_at_price: 7950, cost: 3500, stock: 7, weight: 0.48, o1: 'M', o2: 'Sandstone' },
-        { sku: 'ZA-KUR-SND-L', price: 7150, compare_at_price: 7950, cost: 3500, stock: 5, weight: 0.5, o1: 'L', o2: 'Sandstone' },
-      ],
-    },
-    {
-      title: 'Margalla Forest Linen Overshirt',
-      slug: 'margalla-forest-linen-overshirt',
-      description:
-        'Woven from 240gsm European-grade washed flax linen in deep Margalla pine. Tailored with corozo nut buttons, single chest patch pocket, and relaxed shoulder drape designed for effortless layering.',
-      vendor: 'Outfits By KD',
-      product_type: 'Outerwear',
-      tags: ['linen', 'summer', 'overshirt', 'bestseller'],
-      is_featured: 1,
-      is_new: 1,
-      sale_ends_at: null,
-      images: [
-        { url: '/src/assets/images/product_linen_overshirt_1796040731439.jpg', alt: 'Margalla Forest Linen Overshirt on limestone' },
-        { url: '/src/assets/images/hero_atelier_campaign_1796040730277.jpg', alt: 'Margalla Linen Overshirt styled editorial' },
-      ],
-      options: [
-        { name: 'Size', values: ['S', 'M', 'L', 'XL'] },
-        { name: 'Color', values: ['Forest Olive', 'Slate'] },
-      ],
-      variants: [
-        { sku: 'ZA-LIN-OLV-S', price: 8900, compare_at_price: null, cost: 4300, stock: 8, weight: 0.55, o1: 'S', o2: 'Forest Olive' },
-        { sku: 'ZA-LIN-OLV-M', price: 8900, compare_at_price: null, cost: 4300, stock: 14, weight: 0.58, o1: 'M', o2: 'Forest Olive' },
-        { sku: 'ZA-LIN-OLV-L', price: 8900, compare_at_price: null, cost: 4300, stock: 2, weight: 0.6, o1: 'L', o2: 'Forest Olive' },
-        { sku: 'ZA-LIN-SLT-M', price: 8900, compare_at_price: null, cost: 4300, stock: 6, weight: 0.58, o1: 'M', o2: 'Slate' },
-      ],
-    },
-    {
-      title: 'Swat Handwoven Pashmina & Zari Shawl',
-      slug: 'swat-handwoven-pashmina-shawl',
-      description:
-        'Loomed by third-generation weavers using fine combed merino-pashmina yarns with antique brass-gold floral borders. Finished with hand-knotted tassels.',
-      vendor: 'KD Heritage',
-      product_type: 'Shawls',
-      tags: ['winter', 'shawl', 'heritage', 'gift'],
-      is_featured: 1,
-      is_new: 0,
-      sale_ends_at: saleEndsAt,
-      images: [
-        { url: '/src/assets/images/product_silk_shawl_1796040731851.jpg', alt: 'Swat Handwoven Pashmina Shawl draped on stone' },
-      ],
-      options: [
-        { name: 'Size', values: ['Standard (2.5m)'] },
-        { name: 'Color', values: ['Charcoal Gold', 'Deep Umber'] },
-      ],
-      variants: [
-        { sku: 'ZA-SHW-CHG-1', price: 14500, compare_at_price: 17500, cost: 7800, stock: 6, weight: 0.65, o1: 'Standard (2.5m)', o2: 'Charcoal Gold' },
-        { sku: 'ZA-SHW-UMB-1', price: 14500, compare_at_price: 17500, cost: 7800, stock: 4, weight: 0.65, o1: 'Standard (2.5m)', o2: 'Deep Umber' },
-      ],
-    },
-    {
-      title: 'Peshawar Burnished Full-Grain Chappal',
-      slug: 'peshawar-burnished-leather-chappal',
-      description:
-        'Vegetable-tanned cowhide leather uppers stitched onto cushioned memory-foam midsoles and rugged crepe-rubber outsoles. Hand-burnished espresso finish with solid cast brass buckle.',
-      vendor: 'KD Footwear',
-      product_type: 'Footwear',
-      tags: ['leather', 'footwear', 'bestseller', 'artisan'],
-      is_featured: 1,
-      is_new: 1,
-      sale_ends_at: null,
-      images: [
-        { url: '/src/assets/images/product_leather_chappal_1796040732361.jpg', alt: 'Peshawar Burnished Leather Chappal pair' },
-      ],
-      options: [
-        { name: 'Size', values: ['40', '41', '42', '43', '44'] },
-        { name: 'Color', values: ['Espresso', 'Chestnut'] },
-      ],
-      variants: [
-        { sku: 'ZA-CHP-ESP-40', price: 9800, compare_at_price: 11200, cost: 4900, stock: 5, weight: 0.9, o1: '40', o2: 'Espresso' },
-        { sku: 'ZA-CHP-ESP-41', price: 9800, compare_at_price: 11200, cost: 4900, stock: 9, weight: 0.92, o1: '41', o2: 'Espresso' },
-        { sku: 'ZA-CHP-ESP-42', price: 9800, compare_at_price: 11200, cost: 4900, stock: 11, weight: 0.95, o1: '42', o2: 'Espresso' },
-        { sku: 'ZA-CHP-ESP-43', price: 9800, compare_at_price: 11200, cost: 4900, stock: 3, weight: 0.98, o1: '43', o2: 'Espresso' },
-        { sku: 'ZA-CHP-ESP-44', price: 9800, compare_at_price: 11200, cost: 4900, stock: 0, weight: 1.0, o1: '44', o2: 'Espresso' },
-        { sku: 'ZA-CHP-CHS-42', price: 9800, compare_at_price: 11200, cost: 4900, stock: 7, weight: 0.95, o1: '42', o2: 'Chestnut' },
-      ],
-    },
-    {
-      title: 'Clifton Relaxed Linen Trouser & Tunic Set',
-      slug: 'clifton-relaxed-linen-set',
-      description:
-        'A breathable two-piece summer ensemble tailored in pure Belgian flax and cotton-lawn blend. Designed for coastal humidity with an effortless straight-leg drape.',
-      vendor: 'Outfits By KD',
-      product_type: 'Sets',
-      tags: ['summer', 'linen', 'set'],
-      is_featured: 1,
-      is_new: 1,
-      sale_ends_at: null,
-      images: [
-        { url: '/src/assets/images/collection_summer_edit_1796040732728.jpg', alt: 'Clifton Relaxed Linen Set flatlay' },
-      ],
-      options: [
-        { name: 'Size', values: ['S', 'M', 'L'] },
-        { name: 'Color', values: ['Warm Sand', 'Forest Pine'] },
-      ],
-      variants: [
-        { sku: 'ZA-SET-SND-S', price: 11400, compare_at_price: null, cost: 5400, stock: 8, weight: 0.7, o1: 'S', o2: 'Warm Sand' },
-        { sku: 'ZA-SET-SND-M', price: 11400, compare_at_price: null, cost: 5400, stock: 10, weight: 0.72, o1: 'M', o2: 'Warm Sand' },
-        { sku: 'ZA-SET-SND-L', price: 11400, compare_at_price: null, cost: 5400, stock: 6, weight: 0.75, o1: 'L', o2: 'Warm Sand' },
-        { sku: 'ZA-SET-PIN-M', price: 11400, compare_at_price: null, cost: 5400, stock: 4, weight: 0.72, o1: 'M', o2: 'Forest Pine' },
-      ],
-    },
-    {
-      title: 'Karachi Poplin Mandarin Shirt',
-      slug: 'karachi-poplin-mandarin-shirt',
-      description:
-        'Crisp 120s two-ply cotton poplin shirt featuring a structured band collar and clean French placket. Ideal for studio workdays and weekend dinners.',
-      vendor: 'Outfits By KD',
-      product_type: 'Shirts',
-      tags: ['summer', 'cotton', 'shirt'],
-      is_featured: 0,
-      is_new: 1,
-      sale_ends_at: null,
-      images: [{ url: 'svg:mandarin-shirt', alt: 'Karachi Poplin Mandarin Shirt technical illustration' }],
-      options: [
-        { name: 'Size', values: ['S', 'M', 'L', 'XL'] },
-        { name: 'Color', values: ['Chalk White', 'Deep Navy'] },
-      ],
-      variants: [
-        { sku: 'ZA-SHT-CHK-S', price: 5400, compare_at_price: 6200, cost: 2500, stock: 15, weight: 0.35, o1: 'S', o2: 'Chalk White' },
-        { sku: 'ZA-SHT-CHK-M', price: 5400, compare_at_price: 6200, cost: 2500, stock: 18, weight: 0.36, o1: 'M', o2: 'Chalk White' },
-        { sku: 'ZA-SHT-NVY-L', price: 5400, compare_at_price: 6200, cost: 2500, stock: 9, weight: 0.38, o1: 'L', o2: 'Deep Navy' },
-      ],
-    },
-    {
-      title: 'Shalimar Structured Wool Waistcoat',
-      slug: 'shalimar-structured-wool-waistcoat',
-      description:
-        'Bespoke-inspired sleeveless waistcoat crafted from fine tropical worsted wool with breathable Bemberg lining and horn buttons.',
-      vendor: 'KD Heritage',
-      product_type: 'Outerwear',
-      tags: ['heritage', 'formal', 'bestseller'],
-      is_featured: 1,
-      is_new: 0,
-      sale_ends_at: null,
-      images: [{ url: 'svg:wool-waistcoat', alt: 'Shalimar Structured Wool Waistcoat silhouette' }],
-      options: [
-        { name: 'Size', values: ['M', 'L', 'XL'] },
-        { name: 'Color', values: ['Charcoal', 'Camel'] },
-      ],
-      variants: [
-        { sku: 'ZA-WST-CHR-M', price: 12900, compare_at_price: 14500, cost: 6100, stock: 7, weight: 0.6, o1: 'M', o2: 'Charcoal' },
-        { sku: 'ZA-WST-CHR-L', price: 12900, compare_at_price: 14500, cost: 6100, stock: 5, weight: 0.62, o1: 'L', o2: 'Charcoal' },
-        { sku: 'ZA-WST-CML-L', price: 12900, compare_at_price: 14500, cost: 6100, stock: 2, weight: 0.62, o1: 'L', o2: 'Camel' },
-      ],
-    },
-    {
-      title: 'Multan Blue Pottery Studio Tote',
-      slug: 'multan-canvas-studio-tote',
-      description:
-        'Heavyweight 16oz unbleached cotton canvas carryall with bridle leather handles and interior laptop sleeve. Screen-printed with subtle geometric studio coordinates.',
-      vendor: 'KD Objects',
-      product_type: 'Accessories',
-      tags: ['summer', 'accessories', 'gift'],
-      is_featured: 0,
-      is_new: 1,
-      sale_ends_at: null,
-      images: [{ url: 'svg:studio-tote', alt: 'Multan Canvas Studio Tote' }],
-      options: [{ name: 'Color', values: ['Natural Ecru', 'Forest Trim'] }],
-      variants: [
-        { sku: 'ZA-TOT-ECR-1', price: 4200, compare_at_price: null, cost: 1800, stock: 20, weight: 0.45, o1: 'Natural Ecru', o2: null },
-        { sku: 'ZA-TOT-FOR-1', price: 4400, compare_at_price: null, cost: 1900, stock: 11, weight: 0.45, o1: 'Forest Trim', o2: null },
-      ],
-    },
-  ];
+  // 3. Products, Images, Options & Variants (empty by default so merchant adds real products)
+  interface SeedProduct {
+    title: string;
+    slug: string;
+    description: string;
+    vendor: string;
+    product_type: string;
+    tags: string[];
+    is_featured: number;
+    is_new: number;
+    sale_ends_at: string | null;
+    images: Array<{ url: string; alt: string }>;
+    options: Array<{ name: string; values: string[] }>;
+    variants: Array<{
+      sku: string;
+      price: number;
+      compare_at_price: number | null;
+      cost: number;
+      stock: number;
+      weight: number;
+      o1: string | null;
+      o2: string | null;
+    }>;
+  }
+  const seedProducts: SeedProduct[] = [];
 
   const insertProd = db.prepare(`
     INSERT INTO products (title, slug, description, vendor, product_type, tags, status, seo_title, seo_description, is_featured, is_new, sale_ends_at)
@@ -423,6 +401,10 @@ export function seedDatabaseIfEmpty() {
   );
   void colNew;
 
+  const linkColProd = (colId: number, slug: string, pos: number) => {
+    if (productIdsBySlug[slug]) insertColProd.run(colId, productIdsBySlug[slug], pos);
+  };
+
   const colKurtas = Number(
     insertCol.run(
       'Tailored Kurtas',
@@ -436,9 +418,9 @@ export function seedDatabaseIfEmpty() {
       2
     ).lastInsertRowid
   );
-  insertColProd.run(colKurtas, productIdsBySlug['gulberg-ivory-egyptian-cotton-kurta'], 0);
-  insertColProd.run(colKurtas, productIdsBySlug['karachi-poplin-mandarin-shirt'], 1);
-  insertColProd.run(colKurtas, productIdsBySlug['clifton-relaxed-linen-set'], 2);
+  linkColProd(colKurtas, 'gulberg-ivory-egyptian-cotton-kurta', 0);
+  linkColProd(colKurtas, 'karachi-poplin-mandarin-shirt', 1);
+  linkColProd(colKurtas, 'clifton-relaxed-linen-set', 2);
 
   const colLinen = Number(
     insertCol.run(
@@ -453,9 +435,9 @@ export function seedDatabaseIfEmpty() {
       3
     ).lastInsertRowid
   );
-  insertColProd.run(colLinen, productIdsBySlug['margalla-forest-linen-overshirt'], 0);
-  insertColProd.run(colLinen, productIdsBySlug['shalimar-structured-wool-waistcoat'], 1);
-  insertColProd.run(colLinen, productIdsBySlug['clifton-relaxed-linen-set'], 2);
+  linkColProd(colLinen, 'margalla-forest-linen-overshirt', 0);
+  linkColProd(colLinen, 'shalimar-structured-wool-waistcoat', 1);
+  linkColProd(colLinen, 'clifton-relaxed-linen-set', 2);
 
   const colShawls = Number(
     insertCol.run(
@@ -470,7 +452,7 @@ export function seedDatabaseIfEmpty() {
       4
     ).lastInsertRowid
   );
-  insertColProd.run(colShawls, productIdsBySlug['swat-handwoven-pashmina-shawl'], 0);
+  linkColProd(colShawls, 'swat-handwoven-pashmina-shawl', 0);
 
   const colFootwear = Number(
     insertCol.run(
@@ -485,8 +467,8 @@ export function seedDatabaseIfEmpty() {
       5
     ).lastInsertRowid
   );
-  insertColProd.run(colFootwear, productIdsBySlug['peshawar-burnished-leather-chappal'], 0);
-  insertColProd.run(colFootwear, productIdsBySlug['multan-canvas-studio-tote'], 1);
+  linkColProd(colFootwear, 'peshawar-burnished-leather-chappal', 0);
+  linkColProd(colFootwear, 'multan-canvas-studio-tote', 1);
 
   insertCol.run(
     'Under Rs. 8,000',
@@ -526,6 +508,7 @@ export function seedDatabaseIfEmpty() {
     VALUES (?, ?, ?, ?, ?, 0, 1, NULL, ?, 'all', 1)
   `);
   insertDisc.run('WELCOME10', 'percentage', 10, 3000, 500, saleEndsAt);
+  insertDisc.run('LOOK10', 'percentage', 10, 8000, null, null);
   insertDisc.run('LAHORE500', 'fixed', 500, 4000, 200, saleEndsAt);
   insertDisc.run('FREESHIP', 'free_shipping', 0, 2000, 1000, null);
   insertDisc.run('EIDBOGO', 'bogo', 100, 10000, 100, saleEndsAt);
@@ -537,43 +520,23 @@ export function seedDatabaseIfEmpty() {
     null
   );
 
-  // 7. Approved Customer Reviews
-  const insertReview = db.prepare(`
-    INSERT INTO reviews (product_id, customer_id, author_name, rating, title, body, photos, status, reply, verified_purchase)
-    VALUES (?, NULL, ?, ?, ?, ?, '[]', 'approved', ?, 1)
-  `);
-  insertReview.run(
-    productIdsBySlug['gulberg-ivory-egyptian-cotton-kurta'],
-    'Hamza Tariq',
-    5,
-    'Remarkable cotton weave for Lahore heat',
-    'The collar sits cleanly without collapsing and the mother-of-pearl buttons give it an understated finish. Delivered to DHA Lahore within 24 hours.',
-    'Thank you Hamza — our 120s Egyptian cotton is pre-washed specifically for humid summers.'
-  );
-  insertReview.run(
-    productIdsBySlug['gulberg-ivory-egyptian-cotton-kurta'],
-    'Zainab Raza',
-    5,
-    'Ordered as an Eid gift, impeccable packaging',
-    'Bought the Medium Ivory for my brother. True to size chart and zero loose threads.',
-    null
-  );
-  insertReview.run(
-    productIdsBySlug['margalla-forest-linen-overshirt'],
-    'Omer Farooq',
-    5,
-    'My go-to travel overshirt',
-    'Heavy enough to hold structure like a light jacket yet breathable over a tee.',
-    null
-  );
-  insertReview.run(
-    productIdsBySlug['peshawar-burnished-leather-chappal'],
-    'Saadullah Khan',
-    4,
-    'Solid brass hardware and cushioned sole',
-    'Much more comfortable than traditional hard leather soles. Sizing 42 fits true.',
-    null
-  );
+  // 7. Approved Customer Reviews (skipped when store starts with 0 dummy products)
+  if (Object.keys(productIdsBySlug).length > 0) {
+    const insertReview = db.prepare(`
+      INSERT INTO reviews (product_id, customer_id, author_name, rating, title, body, photos, status, reply, verified_purchase)
+      VALUES (?, NULL, ?, ?, ?, ?, '[]', 'approved', ?, 1)
+    `);
+    if (productIdsBySlug['gulberg-ivory-egyptian-cotton-kurta']) {
+      insertReview.run(
+        productIdsBySlug['gulberg-ivory-egyptian-cotton-kurta'],
+        'Hamza Tariq',
+        5,
+        'Remarkable cotton weave for Lahore heat',
+        'The collar sits cleanly without collapsing and the mother-of-pearl buttons give it an understated finish. Delivered to DHA Lahore within 24 hours.',
+        'Thank you Hamza — our 120s Egyptian cotton is pre-washed specifically for humid summers.'
+      );
+    }
+  }
 
   // 8. Homepage Sections (Admin Theme Editor controllable)
   const insertSec = db.prepare(`
@@ -707,115 +670,4 @@ export function seedDatabaseIfEmpty() {
     'By placing an order on Outfits By KD, you confirm that shipping information and contact numbers are accurate for courier verification. Promotional codes apply per order and cannot be combined unless specified.'
   );
 
-  // 10. Sample Orders for immediate dashboard & order tracking verification
-  const insertOrder = db.prepare(`
-    INSERT INTO orders (
-      order_number, customer_id, email, phone, shipping_address, subtotal, discount_total, shipping_total, tax_total, total,
-      payment_method, payment_status, fulfillment_status, order_status, notes, tracking_number, courier, discount_code, created_at
-    ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const insertOrderItem = db.prepare(`
-    INSERT INTO order_items (order_id, product_id, variant_id, title, variant_title, sku, price, quantity, image)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const insertEvent = db.prepare('INSERT INTO order_events (order_id, status, note) VALUES (?, ?, ?)');
-
-  const o1Id = Number(
-    insertOrder.run(
-      '#1001',
-      'ayesha.khan@example.pk',
-      '0300-4551290',
-      JSON.stringify({
-        name: 'Ayesha Khan',
-        phone: '0300-4551290',
-        address_line: 'House 14, Street 6, DHA Phase 5',
-        city: 'Lahore',
-        province: 'Punjab',
-        postal_code: '54792'
-      }),
-      6850,
-      0,
-      0,
-      6850,
-      'cod',
-      'paid',
-      'delivered',
-      'delivered',
-      'Please call before arrival',
-      'LEP-88492011',
-      'Leopards',
-      null,
-      new Date(Date.now() - 1000 * 60 * 60 * 48).toISOString()
-    ).lastInsertRowid
-  );
-  insertOrderItem.run(
-    o1Id,
-    productIdsBySlug['gulberg-ivory-egyptian-cotton-kurta'],
-    2,
-    'Gulberg Ivory Egyptian Cotton Kurta',
-    'M / Ivory',
-    'ZA-KUR-IVR-M',
-    6850,
-    1,
-    '/src/assets/images/product_kurta_ivory_1796040730669.jpg'
-  );
-  insertEvent.run(o1Id, 'placed', 'Order placed via Cash on Delivery');
-  insertEvent.run(o1Id, 'confirmed', 'Verified by Lahore studio');
-  insertEvent.run(o1Id, 'packed', 'Quality checked and packed');
-  insertEvent.run(o1Id, 'shipped', 'Dispatched via Leopards (LEP-88492011)');
-  insertEvent.run(o1Id, 'delivered', 'Delivered and COD collected');
-
-  const o2Id = Number(
-    insertOrder.run(
-      '#1002',
-      'bilal.siddiqui@example.pk',
-      '0321-8890123',
-      JSON.stringify({
-        name: 'Bilal Siddiqui',
-        phone: '0321-8890123',
-        address_line: 'Apt 4B, Block 4 Clifton',
-        city: 'Karachi',
-        province: 'Sindh',
-        postal_code: '75600'
-      }),
-      18700,
-      1870,
-      0,
-      16830,
-      'cod',
-      'pending',
-      'shipped',
-      'shipped',
-      '',
-      'TCS-77319042',
-      'TCS',
-      'WELCOME10',
-      new Date(Date.now() - 1000 * 60 * 60 * 14).toISOString()
-    ).lastInsertRowid
-  );
-  insertOrderItem.run(
-    o2Id,
-    productIdsBySlug['margalla-forest-linen-overshirt'],
-    8,
-    'Margalla Forest Linen Overshirt',
-    'M / Forest Olive',
-    'ZA-LIN-OLV-M',
-    8900,
-    1,
-    '/src/assets/images/product_linen_overshirt_1796040731439.jpg'
-  );
-  insertOrderItem.run(
-    o2Id,
-    productIdsBySlug['peshawar-burnished-leather-chappal'],
-    15,
-    'Peshawar Burnished Full-Grain Chappal',
-    '42 / Espresso',
-    'ZA-CHP-ESP-42',
-    9800,
-    1,
-    '/src/assets/images/product_leather_chappal_1796040732361.jpg'
-  );
-  insertEvent.run(o2Id, 'placed', 'Order placed via Cash on Delivery');
-  insertEvent.run(o2Id, 'confirmed', 'Verified and assigned to Karachi air dispatch');
-  insertEvent.run(o2Id, 'shipped', 'Dispatched via TCS (TCS-77319042)');
 }

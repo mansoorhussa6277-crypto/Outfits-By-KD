@@ -43,13 +43,13 @@ export function StoreHeader() {
     <div className="sticky top-0 z-40 no-print">
       {/* Slim Dismissible Announcement Bar */}
       {!barDismissed && (
-        <div className="relative flex h-8 items-center justify-center bg-[#18181B] px-10 text-[11px] tracking-wide text-[#FAF9F6]">
-          <p className="truncate text-center">{messages[barIndex % messages.length]}</p>
+        <div className="relative flex min-h-8 items-center justify-center bg-[#18181B] px-9 py-1.5 text-[11px] leading-snug tracking-wide text-[#FAF9F6]">
+          <p className="text-center">{messages[barIndex % messages.length]}</p>
           <button
             type="button"
             onClick={() => setBarDismissed(true)}
             aria-label="Dismiss announcement"
-            className="absolute right-3 p-1 text-[#A1A1AA] hover:text-white cursor-pointer"
+            className="absolute right-2.5 p-1 text-[#A1A1AA] hover:text-white cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -61,21 +61,21 @@ export function StoreHeader() {
         className="relative border-b border-[#E4E1DA] bg-[#FAF9F6]/95 backdrop-blur-md"
         onMouseLeave={() => setMegaOpenId(null)}
       >
-        <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-2 sm:gap-6 lg:gap-8 px-3 sm:px-6 lg:px-8">
           {/* Mobile menu trigger + Zone 1: Brand Wordmark */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 lg:flex-initial">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-2 text-[#18181B] hover:bg-[#F2F0EB] rounded-md cursor-pointer"
+              className="lg:hidden p-2 -ml-1.5 text-[#18181B] hover:bg-[#F2F0EB] rounded-md shrink-0 cursor-pointer"
             >
               <Menu className="h-5 w-5" />
             </button>
             <button
               type="button"
               onClick={() => handleLink('/')}
-              className="font-display text-lg sm:text-xl font-semibold tracking-[0.08em] text-[#18181B] whitespace-nowrap shrink-0 cursor-pointer"
+              className="font-display text-base sm:text-xl font-semibold tracking-[0.04em] sm:tracking-[0.08em] text-[#18181B] truncate cursor-pointer"
             >
               {settings?.logo_text || 'OUTFITS BY KD'}
             </button>
@@ -105,12 +105,12 @@ export function StoreHeader() {
           </nav>
 
           {/* Zone 3: Search, Wishlist, Account & Primary Bag Action */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
               aria-label="Search store"
-              className="flex h-10 w-10 items-center justify-center rounded-md text-[#18181B] hover:bg-[#F2F0EB] cursor-pointer"
+              className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-md text-[#18181B] hover:bg-[#F2F0EB] shrink-0 cursor-pointer"
             >
               <Search className="h-[18px] w-[18px]" />
             </button>
@@ -139,7 +139,7 @@ export function StoreHeader() {
             <button
               type="button"
               onClick={() => setCartDrawerOpen(true)}
-              className="inline-flex items-center gap-2 rounded-md bg-[#14452F] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0F3624] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-md bg-[#14452F] px-2.5 sm:px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0F3624] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ShoppingBag className="h-4 w-4" />
               <span className="tabular-nums">Bag ({cartCount})</span>

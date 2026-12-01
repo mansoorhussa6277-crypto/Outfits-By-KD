@@ -311,11 +311,20 @@ export function CollectionPage({ slug, isSearch = false }: { slug: string; isSea
             </div>
           ) : products.length === 0 ? (
             <div className="rounded-lg border border-[#E4E1DA] bg-white p-12 text-center space-y-3">
-              <p className="font-display text-xl font-semibold text-[#18181B]">No pieces match those filters</p>
-              <p className="text-sm text-[#52525B]">Try adjusting your price range, size, or clearing active filters.</p>
-              <Button variant="outline" onClick={clearFilters}>
-                Clear Filters
-              </Button>
+              {size || color || brand || tag || inStock || priceMax || rating || q ? (
+                <>
+                  <p className="font-display text-xl font-semibold text-[#18181B]">No pieces match those filters</p>
+                  <p className="text-sm text-[#52525B]">Try adjusting your price range, size, or clearing active filters.</p>
+                  <Button variant="outline" onClick={clearFilters}>
+                    Clear Filters
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <p className="font-display text-xl font-semibold text-[#18181B]">Collection Coming Soon</p>
+                  <p className="text-sm text-[#52525B]">New pieces are currently being added to this collection.</p>
+                </>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-2 md:grid-cols-3 gap-5 sm:gap-7">

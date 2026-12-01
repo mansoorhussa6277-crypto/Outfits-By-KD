@@ -535,7 +535,8 @@ export function QuickViewModal() {
 }
 
 export function GlobalExtras() {
-  const { settings, toasts, dismissToast, showToast } = useStore();
+  const { settings, toasts, dismissToast, showToast, routePath } = useStore();
+  const isMobileProductSticky = routePath.split('?')[0].startsWith('/products/');
   const [showTop, setShowTop] = useState(false);
   const [cookieAccepted, setCookieAccepted] = useState<boolean>(() => {
     try {
@@ -623,7 +624,7 @@ export function GlobalExtras() {
   return (
     <>
       {/* Toast Notifications */}
-      <div className="fixed bottom-20 right-4 z-50 flex flex-col gap-2 max-w-sm no-print">
+      <div className={`fixed ${isMobileProductSticky ? 'bottom-36 lg:bottom-20' : 'bottom-20'} right-4 z-50 flex flex-col gap-2 max-w-sm no-print`}>
         {toasts.map((toast) => (
           <div
             key={toast.id}
@@ -647,7 +648,7 @@ export function GlobalExtras() {
       </div>
 
       {/* Floating WhatsApp Concierge & Back-to-Top */}
-      <div className="fixed bottom-5 right-4 z-40 flex items-center gap-2 no-print">
+      <div className={`fixed ${isMobileProductSticky ? 'bottom-20 lg:bottom-5' : 'bottom-5'} right-4 z-40 flex items-center gap-2 no-print`}>
         {showTop && (
           <button
             type="button"
@@ -659,20 +660,22 @@ export function GlobalExtras() {
           </button>
         )}
         <a
-          href={`https://wa.me/${settings?.whatsapp_number || '923004128900'}?text=${encodeURIComponent('Assalam-o-Alaikum, I would like assistance with an order at Outfits By KD.')}`}
+          href={`https://wa.me/${settings?.whatsapp_number || '923709317114'}?text=${encodeURIComponent('Assalam-o-Alaikum, I would like assistance with an order at Outfits By KD.')}`}
           target="_blank"
           rel="noreferrer"
-          aria-label="WhatsApp Concierge"
-          className="flex h-11 items-center gap-2 rounded-full bg-[#14452F] px-4 text-xs font-medium text-white shadow-lg hover:bg-[#0F3624]"
+          aria-label="WhatsApp"
+          title="WhatsApp"
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-[#14452F] text-white shadow-lg hover:bg-[#0F3624]"
         >
-          <MessageCircle className="h-4 w-4" />
-          <span className="hidden sm:inline">WhatsApp Studio</span>
+          <MessageCircle className="h-5 w-5" />
         </a>
       </div>
 
       {/* Cookie Consent Notice */}
       {!cookieAccepted && (
-        <div className="fixed bottom-5 left-4 z-40 max-w-sm rounded-lg border border-[#E4E1DA] bg-[#FAF9F6] p-4 shadow-xl no-print">
+        <div
+          className={`fixed ${isMobileProductSticky ? 'bottom-20 lg:bottom-5' : 'bottom-5'} left-4 right-20 sm:right-auto sm:max-w-sm z-40 rounded-lg border border-[#E4E1DA] bg-[#FAF9F6] p-4 shadow-xl no-print`}
+        >
           <p className="text-xs text-[#52525B] leading-relaxed">
             We use essential session storage and cookies to preserve your shopping bag, wishlist, and checkout preferences.
           </p>

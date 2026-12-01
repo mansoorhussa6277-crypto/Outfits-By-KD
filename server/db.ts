@@ -29,6 +29,8 @@ export function initSchema() {
       is_featured INTEGER NOT NULL DEFAULT 0,
       is_new INTEGER NOT NULL DEFAULT 0,
       sale_ends_at TEXT,
+      fit_note TEXT NOT NULL DEFAULT '',
+      care_instructions TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -125,6 +127,7 @@ export function initSchema() {
       tags TEXT NOT NULL DEFAULT '[]',
       total_spent INTEGER NOT NULL DEFAULT 0,
       orders_count INTEGER NOT NULL DEFAULT 0,
+      store_credit INTEGER NOT NULL DEFAULT 0,
       reset_token TEXT,
       reset_expires_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -168,6 +171,7 @@ export function initSchema() {
       discount_total INTEGER NOT NULL DEFAULT 0,
       shipping_total INTEGER NOT NULL DEFAULT 0,
       tax_total INTEGER NOT NULL DEFAULT 0,
+      credit_used INTEGER NOT NULL DEFAULT 0,
       total INTEGER NOT NULL,
       payment_method TEXT NOT NULL DEFAULT 'cod',
       payment_status TEXT NOT NULL DEFAULT 'pending',
@@ -352,10 +356,11 @@ export function initSchema() {
       primary_color TEXT NOT NULL DEFAULT '#14452F',
       secondary_color TEXT NOT NULL DEFAULT '#18181B',
       bg_color TEXT NOT NULL DEFAULT '#FAF9F6',
+      bg_image TEXT NOT NULL DEFAULT '',
       announcement_messages TEXT NOT NULL DEFAULT '[]',
-      contact_email TEXT NOT NULL DEFAULT 'concierge@outfitsbykd.pk',
-      contact_phone TEXT NOT NULL DEFAULT '+92 300 4128900',
-      whatsapp_number TEXT NOT NULL DEFAULT '923004128900',
+      contact_email TEXT NOT NULL DEFAULT 'mansoorbalti112@gmail.com',
+      contact_phone TEXT NOT NULL DEFAULT '+923709317114',
+      whatsapp_number TEXT NOT NULL DEFAULT '923709317114',
       address TEXT NOT NULL DEFAULT '42-B Gulberg III, MM Alam Road, Lahore, Pakistan',
       social_links TEXT NOT NULL DEFAULT '{}',
       currency TEXT NOT NULL DEFAULT 'PKR',
@@ -368,7 +373,7 @@ export function initSchema() {
       popup_discount_code TEXT NOT NULL DEFAULT 'WELCOME10',
       ga4_id TEXT NOT NULL DEFAULT '',
       meta_pixel_id TEXT NOT NULL DEFAULT '',
-      payment_methods TEXT NOT NULL DEFAULT '{"cod":true,"jazzcash":true,"easypaisa":true,"bank_transfer":true,"card":true}',
+      payment_methods TEXT NOT NULL DEFAULT '{"cod":true,"jazzcash":true,"easypaisa":true,"bank_transfer":true,"card":false}',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -469,5 +474,33 @@ export function initSchema() {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      key TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
+
+  const siteCols = db.prepare('PRAGMA table_info(site_settings)').all() as Array<{ name: string }>;
+  if (!siteCols.some((c) => c.name === 'bg_image')) {
+    db.exec("ALTER TABLE site_settings ADD COLUMN bg_image TEXT NOT NULL DEFAULT ''");
+  }
+
+  const productCols = db.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>;
+  if (!productCols.some((c) => c.name === 'fit_note')) {
+    db.exec("ALTER TABLE products ADD COLUMN fit_note TEXT NOT NULL DEFAULT ''");
+  }
+  if (!productCols.some((c) => c.name === 'care_instructions')) {
+    db.exec("ALTER TABLE products ADD COLUMN care_instructions TEXT NOT NULL DEFAULT ''");
+  }
+
+  const customerCols = db.prepare('PRAGMA table_info(customers)').all() as Array<{ name: string }>;
+  if (!customerCols.some((c) => c.name === 'store_credit')) {
+    db.exec('ALTER TABLE customers ADD COLUMN store_credit INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const orderCols = db.prepare('PRAGMA table_info(orders)').all() as Array<{ name: string }>;
+  if (!orderCols.some((c) => c.name === 'credit_used')) {
+    db.exec('ALTER TABLE orders ADD COLUMN credit_used INTEGER NOT NULL DEFAULT 0');
+  }
 }

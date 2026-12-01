@@ -6,10 +6,13 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   Layers,
   LogOut,
   Mail,
+  MessageCircle,
   MessageSquare,
   Package,
   Palette,
@@ -20,6 +23,7 @@ import {
   ShoppingCart,
   Store,
   Trash2,
+  Truck,
   Upload,
   Users,
   Warehouse,
@@ -44,16 +48,23 @@ type AdminTab =
   | 'settings';
 
 export function AdminPage() {
-  const { navigate, refreshBootstrap, showToast } = useStore();
+  const { settings, navigate, refreshBootstrap, showToast } = useStore();
   const [authLoading, setAuthLoading] = useState(true);
   const [needsClaim, setNeedsClaim] = useState(false);
+  const [envPasscodeSet, setEnvPasscodeSet] = useState(false);
+  const [forceLoginMode, setForceLoginMode] = useState(false);
   const [staff, setStaff] = useState<StaffUser | null>(null);
 
   // Auth inputs
   const [authName, setAuthName] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [showAuthPassword, setShowAuthPassword] = useState(false);
+  const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  const [adminProfile, setAdminProfile] = useState({ name: '', email: '', new_password: '' });
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [dateRange, setDateRange] = useState<'today' | '7d' | '30d' | 'all'>('30d');
@@ -65,13 +76,17 @@ export function AdminPage() {
   const [orderStatusFilter, setOrderStatusFilter] = useState('');
   const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
-  const [printMode, setPrintMode] = useState<'invoice' | 'packing' | null>(null);
+  const [printMode, setPrintMode] = useState<'invoice' | 'packing' | 'label' | null>(null);
   const [returnsList, setReturnsList] = useState<any[]>([]);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [productSearch, setProductSearch] = useState('');
   const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
   const [editingProduct, setEditingProduct] = useState<any | null>(null);
+  const [deletingProduct, setDeletingProduct] = useState<Product | null>(null);
+  const [isDeletingProduct, setIsDeletingProduct] = useState(false);
+  const [confirmClearDemoOpen, setConfirmClearDemoOpen] = useState(false);
+  const [clearingDemoOrders, setClearingDemoOrders] = useState(false);
   const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [csvText, setCsvText] = useState('Title,Slug,Vendor,Type,Price,Stock\nSialkot Cotton Kurta,sialkot-cotton-kurta,Outfits By KD,Kurtas,6400,15');
 
@@ -96,12 +111,67 @@ export function AdminPage() {
   const [newZone, setNewZone] = useState({ city: '', province: 'Punjab', base_rate: 250, rate_per_kg: 60, free_shipping_above: 5000, estimated_days: '2-3 business days' });
   const [newStaff, setNewStaff] = useState({ name: '', email: '', password: '', role: 'manager' as 'owner' | 'manager' | 'staff' });
   const [newPost, setNewPost] = useState({ title: '', excerpt: '', content: '' });
+  const [uploadingThemeTarget, setUploadingThemeTarget] = useState<'bg' | 'hero' | 'product' | 'collection' | null>(null);
+
+  const uploadGalleryPhoto = async (file: File): Promise<string> => {
+    if (!file.type.startsWith('image/')) {
+      throw new Error('Please select a valid image file from your gallery.');
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read the selected image.'));
+      reader.onload = () => {
+        const raw = String(reader.result || '');
+        if (file.type === 'image/gif') {
+          resolve(raw);
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => reject(new Error('Invalid image file.'));
+        img.onload = () => {
+          const maxDim = 1920;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(raw);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+          resolve(canvas.toDataURL(outMime, 0.86));
+        };
+        img.src = raw;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    const uploaded = await apiFetch<{ url: string }>('/api/admin/upload', {
+      method: 'POST',
+      authScope: 'admin',
+      body: JSON.stringify({ dataUrl }),
+    });
+    return uploaded.url;
+  };
 
   const checkAuth = useCallback(async () => {
     try {
       const res = await apiFetch<any>('/api/admin/auth/status', { authScope: 'admin' });
-      setNeedsClaim(res.needsClaim);
-      setStaff(res.authenticated ? res.staff : null);
+      setNeedsClaim(Boolean(res.needsClaim));
+      setEnvPasscodeSet(Boolean(res.envPasscodeSet));
+      if (res.authenticated && res.staff) {
+        setStaff(res.staff);
+        setAdminProfile({ name: res.staff.name || '', email: res.staff.email || '', new_password: '' });
+      } else {
+        setStaff(null);
+      }
     } catch {
       setStaff(null);
     } finally {
@@ -160,6 +230,10 @@ export function AdminPage() {
         setSettingsData(await apiFetch('/api/admin/settings', { authScope: 'admin' }));
       }
     } catch (err: any) {
+      if (String(err.message || '').toLowerCase().includes('authentication')) {
+        setAdminMemoryToken(null);
+        setStaff(null);
+      }
       showToast(err.message, 'error');
     }
   }, [staff, tab, dateRange, orderSearch, orderStatusFilter, showToast]);
@@ -168,14 +242,17 @@ export function AdminPage() {
     loadTab();
   }, [loadTab]);
 
+  const isClaimMode = needsClaim && !forceLoginMode;
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAuthError('');
     setAuthSubmitting(true);
     try {
-      const endpoint = needsClaim ? '/api/admin/auth/claim' : '/api/admin/auth/login';
-      const body = needsClaim
-        ? { name: authName, email: authEmail, password: authPassword }
-        : { email: authEmail, password: authPassword };
+      const endpoint = isClaimMode ? '/api/admin/auth/claim' : '/api/admin/auth/login';
+      const body = isClaimMode
+        ? { name: authName.trim(), email: authEmail.trim(), password: authPassword }
+        : { email: authEmail.trim(), password: authPassword };
       const res = await apiFetch<{ token: string; staff: StaffUser }>(endpoint, {
         method: 'POST',
         authScope: 'admin',
@@ -183,10 +260,15 @@ export function AdminPage() {
       });
       setAdminMemoryToken(res.token);
       setStaff(res.staff);
+      setAdminProfile({ name: res.staff.name || '', email: res.staff.email || '', new_password: '' });
       setNeedsClaim(false);
-      showToast(needsClaim ? 'Store owner account claimed' : 'Signed in to Admin Console', 'success');
+      setForceLoginMode(false);
+      setAuthPassword('');
+      showToast(isClaimMode ? 'Admin account configured — welcome!' : 'Signed in to Admin Console', 'success');
     } catch (err: any) {
-      showToast(err.message, 'error');
+      const msg = err.message || 'Unable to sign in.';
+      setAuthError(msg);
+      showToast(msg, 'error');
     } finally {
       setAuthSubmitting(false);
     }
@@ -201,40 +283,73 @@ export function AdminPage() {
       <div className="min-h-[80vh] flex items-center justify-center px-4 py-12 bg-[#F2F0EB]">
         <div className="w-full max-w-md rounded-lg border border-[#E4E1DA] bg-white p-8 space-y-6 shadow-sm">
           <div className="space-y-1">
-            <p className="text-xs font-mono uppercase tracking-[0.16em] text-[#14452F]">Outfits By KD Console</p>
+            <p className="text-xs font-mono uppercase tracking-[0.16em] text-[#14452F]">{settings?.store_name || 'Outfits By KD'} Console</p>
             <h1 className="font-display text-2xl font-semibold text-[#18181B]">
-              {needsClaim ? 'Claim Store Owner Access' : 'Merchant Admin Sign In'}
+              {isClaimMode ? 'Set Up Store Owner Access' : 'Merchant Admin Sign In'}
             </h1>
             <p className="text-xs text-[#52525B] leading-relaxed">
-              {needsClaim
-                ? 'First-run setup: create the primary store owner credentials to unlock orders, inventory, and theme controls.'
-                : 'Sign in with your staff account or configured owner passcode.'}
+              {isClaimMode
+                ? 'Choose your admin name, email, and password (8+ characters) to unlock the Merchant Admin Panel. You can edit these anytime in Settings.'
+                : 'Sign in with your admin email and password.'}
             </p>
           </div>
+          {authError && (
+            <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]">
+              {authError}
+            </div>
+          )}
           <form onSubmit={handleAuthSubmit} className="space-y-4">
-            {needsClaim && (
-              <Input label="Owner Name" required value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="Mansoor Hussain" />
+            {isClaimMode && (
+              <Input label="Admin / Owner Name" required value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="e.g. KD Studio Owner" />
             )}
             <Input
-              label="Staff Email"
+              label="Admin Email"
               type="email"
-              required={needsClaim}
+              required={isClaimMode}
               value={authEmail}
               onChange={(e) => setAuthEmail(e.target.value)}
-              placeholder="owner@outfitsbykd.pk"
+              placeholder="mansoorbalti112@gmail.com"
             />
-            <Input
-              label="Password / Passcode"
-              type="password"
-              required
-              minLength={needsClaim ? 8 : 1}
-              value={authPassword}
-              onChange={(e) => setAuthPassword(e.target.value)}
-            />
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium tracking-wide text-[#3F3F46]">
+                {isClaimMode ? 'New Password (min 8 characters)' : 'Password / Passcode'}
+              </label>
+              <div className="relative">
+                <input
+                  type={showAuthPassword ? 'text' : 'password'}
+                  required
+                  minLength={isClaimMode ? 8 : 1}
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder={isClaimMode ? 'Create a strong password' : 'Enter password'}
+                  className="w-full rounded-md border border-[#D6D2C9] bg-[#FAF9F6] px-3.5 py-2.5 pr-10 text-sm text-[#18181B] placeholder:text-[#A1A1AA] focus:border-[#14452F] focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAuthPassword((v) => !v)}
+                  aria-label={showAuthPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#71717A] hover:text-[#18181B] cursor-pointer"
+                >
+                  {showAuthPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
             <Button type="submit" className="w-full" disabled={authSubmitting}>
-              {authSubmitting ? 'Authenticating...' : needsClaim ? 'Claim Owner Account' : 'Enter Admin Console'}
+              {authSubmitting ? 'Authenticating...' : isClaimMode ? 'Save & Open Admin Panel' : 'Enter Admin Console'}
             </Button>
           </form>
+          {needsClaim && envPasscodeSet && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthError('');
+                setForceLoginMode((v) => !v);
+              }}
+              className="w-full text-xs text-[#14452F] underline underline-offset-4 hover:opacity-80 cursor-pointer"
+            >
+              {forceLoginMode ? '← Set up new Owner Name & Password instead' : 'Sign in with environment passcode instead'}
+            </button>
+          )}
           <button type="button" onClick={() => navigate('/')} className="w-full text-xs text-[#52525B] hover:text-[#18181B] cursor-pointer">
             ← Return to Storefront
           </button>
@@ -269,6 +384,8 @@ export function AdminPage() {
       status: 'active',
       seo_title: '',
       seo_description: '',
+      fit_note: '',
+      care_instructions: '',
       is_featured: true,
       is_new: true,
       images: [{ url: '/src/assets/images/product_kurta_ivory_1796040730669.jpg', alt_text: '' }],
@@ -317,7 +434,7 @@ export function AdminPage() {
       <aside className="w-60 shrink-0 border-r border-[#E4E1DA] bg-white hidden md:flex flex-col justify-between no-print">
         <div className="p-4 space-y-6">
           <div className="px-2 pt-1">
-            <p className="font-display text-lg font-semibold tracking-wider">OUTFITS BY KD</p>
+            <p className="font-display text-lg font-semibold tracking-wider">{settings?.logo_text || 'OUTFITS BY KD'}</p>
             <p className="text-[11px] text-[#71717A] capitalize">{staff.role} · {staff.name}</p>
           </div>
           <nav className="space-y-1">
@@ -653,6 +770,25 @@ export function AdminPage() {
                               </Button>
                               <Button
                                 size="sm"
+                                variant="outline"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/api/admin/returns/${r.id}`, {
+                                      method: 'PATCH',
+                                      authScope: 'admin',
+                                      body: JSON.stringify({ status: 'refunded', refund_to_credit: true }),
+                                    });
+                                    showToast('Credited customer Store Credit wallet', 'success');
+                                    loadTab();
+                                  } catch (err: any) {
+                                    showToast(err.message, 'error');
+                                  }
+                                }}
+                              >
+                                Refund to Credit
+                              </Button>
+                              <Button
+                                size="sm"
                                 onClick={async () => {
                                   await apiFetch(`/api/admin/returns/${r.id}`, {
                                     method: 'PATCH',
@@ -797,13 +933,10 @@ export function AdminPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  if (!window.confirm(`Delete "${p.title}" permanently?`)) return;
-                                  await apiFetch(`/api/admin/products/${p.id}`, { method: 'DELETE', authScope: 'admin' });
-                                  loadTab();
-                                }}
-                                className="text-[#B91C1C] cursor-pointer"
+                                onClick={() => setDeletingProduct(p)}
+                                className="text-[#B91C1C] hover:text-[#991B1B] cursor-pointer"
                                 title="Delete"
+                                aria-label={`Delete ${p.title}`}
                               >
                                 <Trash2 className="h-3.5 w-3.5 inline" />
                               </button>
@@ -949,6 +1082,7 @@ export function AdminPage() {
                       <th className="p-3">Phone</th>
                       <th className="p-3">Orders</th>
                       <th className="p-3">Total Spent</th>
+                      <th className="p-3">Store Credit</th>
                       <th className="p-3">Tags</th>
                     </tr>
                   </thead>
@@ -969,6 +1103,7 @@ export function AdminPage() {
                           <td className="p-3">{c.phone}</td>
                           <td className="p-3">{c.orders_count}</td>
                           <td className="p-3 font-semibold">{formatMoney(c.total_spent, 'PKR')}</td>
+                          <td className="p-3 font-mono text-[#14452F]">{formatMoney(c.store_credit || 0, 'PKR')}</td>
                           <td className="p-3">{(c.tags || []).join(', ') || '—'}</td>
                         </tr>
                       ))}
@@ -1005,13 +1140,13 @@ export function AdminPage() {
                     onChange={(e) => setNewDiscount({ ...newDiscount, code: e.target.value.toUpperCase() })}
                     placeholder="SUMMER20"
                   />
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-[#3F3F46] mb-1">Type</label>
+                  <div className="grid grid-cols-2 gap-3 items-end">
+                    <div className="w-full space-y-1.5">
+                      <label className="block text-xs font-medium text-[#3F3F46] leading-5">Type</label>
                       <select
                         value={newDiscount.type}
                         onChange={(e) => setNewDiscount({ ...newDiscount, type: e.target.value })}
-                        className="w-full rounded border border-[#D6D2C9] px-2.5 py-2 text-xs bg-white"
+                        className="w-full rounded-md border border-[#D6D2C9] bg-white px-3.5 py-2.5 text-sm text-[#18181B] min-h-[42px] focus:border-[#14452F] focus:outline-none focus:ring-1 focus:ring-[#14452F]"
                       >
                         <option value="percentage">Percentage (%)</option>
                         <option value="fixed">Fixed (Rs.)</option>
@@ -1021,6 +1156,7 @@ export function AdminPage() {
                     </div>
                     <Input
                       label="Value"
+                      labelClassName="leading-5"
                       type="number"
                       value={newDiscount.value}
                       onChange={(e) => setNewDiscount({ ...newDiscount, value: Number(e.target.value) })}
@@ -1268,6 +1404,155 @@ export function AdminPage() {
                 </Button>
               </div>
 
+              {/* Theme Background Photo & Hero Banner Upload */}
+              <div className="rounded-lg border border-[#E4E1DA] bg-white p-5 space-y-5">
+                <div>
+                  <h2 className="text-sm font-semibold">Theme Background & Hero Banner Photos</h2>
+                  <p className="text-xs text-[#71717A] mt-0.5">
+                    Upload a photo from your device gallery to change the storefront background theme photo or homepage hero banner.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {/* Storefront Theme Background Photo */}
+                  <div className="rounded-md border border-[#E4E1DA] bg-[#FAF9F6] p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold text-[#18181B]">Storefront Theme Background Photo</p>
+                      {settings?.bg_image && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch('/api/admin/theme-background', {
+                              method: 'PATCH',
+                              authScope: 'admin',
+                              body: JSON.stringify({ bg_image: '' }),
+                            });
+                            await refreshBootstrap();
+                            showToast('Storefront background reset to default studio canvas', 'success');
+                          }}
+                          className="text-[11px] text-[#B91C1C] hover:underline cursor-pointer"
+                        >
+                          Remove Photo
+                        </button>
+                      )}
+                    </div>
+                    <div className="h-36 w-full overflow-hidden rounded border border-[#E4E1DA] bg-[#FAF9F6] flex items-center justify-center">
+                      {settings?.bg_image ? (
+                        <img src={settings.bg_image} alt="Storefront background preview" className="h-full w-full object-cover" />
+                      ) : (
+                        <span className="text-xs text-[#71717A]">Default Studio Ivory (#FAF9F6)</span>
+                      )}
+                    </div>
+                    <label className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#14452F] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0F3624] cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{uploadingThemeTarget === 'bg' ? 'Uploading photo...' : 'Upload Background Photo from Gallery'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingThemeTarget !== null}
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          setUploadingThemeTarget('bg');
+                          try {
+                            const url = await uploadGalleryPhoto(file);
+                            await apiFetch('/api/admin/theme-background', {
+                              method: 'PATCH',
+                              authScope: 'admin',
+                              body: JSON.stringify({ bg_image: url }),
+                            });
+                            await refreshBootstrap();
+                            showToast('Theme background photo updated', 'success');
+                          } catch (err: any) {
+                            showToast(err.message || 'Failed to upload background photo', 'error');
+                          } finally {
+                            setUploadingThemeTarget(null);
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  {/* Homepage Hero Banner Photo */}
+                  {(() => {
+                    const heroIdx = contentData.sections.findIndex((s: any) => s.type === 'hero');
+                    const heroSec = heroIdx >= 0 ? contentData.sections[heroIdx] : null;
+                    const heroImg = heroSec?.content?.image || '/src/assets/images/hero_atelier_campaign_1796040730277.jpg';
+                    return (
+                      <div className="rounded-md border border-[#E4E1DA] bg-[#FAF9F6] p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-semibold text-[#18181B]">Homepage Hero Banner Photo</p>
+                          {heroSec && heroImg !== '/src/assets/images/hero_atelier_campaign_1796040730277.jpg' && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const copy = [...contentData.sections];
+                                copy[heroIdx] = {
+                                  ...copy[heroIdx],
+                                  content: { ...(copy[heroIdx].content || {}), image: '/src/assets/images/hero_atelier_campaign_1796040730277.jpg' },
+                                };
+                                setContentData({ ...contentData, sections: copy });
+                                await apiFetch('/api/admin/homepage-sections', {
+                                  method: 'PUT',
+                                  authScope: 'admin',
+                                  body: JSON.stringify({ sections: copy }),
+                                });
+                                await refreshBootstrap();
+                                showToast('Hero banner reset to default', 'success');
+                              }}
+                              className="text-[11px] text-[#B91C1C] hover:underline cursor-pointer"
+                            >
+                              Reset Default
+                            </button>
+                          )}
+                        </div>
+                        <div className="h-36 w-full overflow-hidden rounded border border-[#E4E1DA] bg-[#18181B]">
+                          <img src={heroImg} alt="Hero banner preview" className="h-full w-full object-cover" />
+                        </div>
+                        <label className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-[#D6D2C9] bg-white px-3.5 py-2 text-xs font-medium text-[#18181B] hover:bg-[#F2F0EB] cursor-pointer">
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>{uploadingThemeTarget === 'hero' ? 'Uploading photo...' : 'Upload Hero Banner from Gallery'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={uploadingThemeTarget !== null || !heroSec}
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file || heroIdx < 0) return;
+                              setUploadingThemeTarget('hero');
+                              try {
+                                const url = await uploadGalleryPhoto(file);
+                                const copy = [...contentData.sections];
+                                copy[heroIdx] = {
+                                  ...copy[heroIdx],
+                                  content: { ...(copy[heroIdx].content || {}), image: url },
+                                };
+                                setContentData({ ...contentData, sections: copy });
+                                await apiFetch('/api/admin/homepage-sections', {
+                                  method: 'PUT',
+                                  authScope: 'admin',
+                                  body: JSON.stringify({ sections: copy }),
+                                });
+                                await refreshBootstrap();
+                                showToast('Hero banner photo updated', 'success');
+                              } catch (err: any) {
+                                showToast(err.message || 'Failed to upload hero photo', 'error');
+                              } finally {
+                                setUploadingThemeTarget(null);
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+
               <div className="rounded-lg border border-[#E4E1DA] bg-white p-5 space-y-3">
                 <h2 className="text-sm font-semibold">Homepage Sections (Reorder, Show/Hide & Edit Copy)</h2>
                 <div className="space-y-3">
@@ -1374,6 +1659,65 @@ export function AdminPage() {
             <div className="space-y-8">
               <h1 className="font-display text-2xl font-semibold">Store Settings, Shipping Zones & Staff</h1>
 
+              {/* Admin Account Profile & Password */}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSavingProfile(true);
+                  try {
+                    const res = await apiFetch<{ token: string; staff: StaffUser }>('/api/admin/auth/profile', {
+                      method: 'PUT',
+                      authScope: 'admin',
+                      body: JSON.stringify(adminProfile),
+                    });
+                    setAdminMemoryToken(res.token);
+                    setStaff(res.staff);
+                    setAdminProfile({ name: res.staff.name, email: res.staff.email, new_password: '' });
+                    loadTab();
+                    showToast('Admin name, email & password updated', 'success');
+                  } catch (err: any) {
+                    showToast(err.message, 'error');
+                  } finally {
+                    setSavingProfile(false);
+                  }
+                }}
+                className="rounded-lg border border-[#E4E1DA] bg-white p-6 space-y-4"
+              >
+                <div>
+                  <h2 className="text-sm font-semibold">Admin Account & Login Credentials</h2>
+                  <p className="text-xs text-[#71717A]">Edit your admin display name, sign-in email, or update your password.</p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-end">
+                  <Input
+                    label="Admin Name"
+                    labelClassName="leading-5 whitespace-nowrap"
+                    required
+                    value={adminProfile.name}
+                    onChange={(e) => setAdminProfile({ ...adminProfile, name: e.target.value })}
+                  />
+                  <Input
+                    label="Admin Email"
+                    labelClassName="leading-5 whitespace-nowrap"
+                    type="email"
+                    required
+                    value={adminProfile.email}
+                    onChange={(e) => setAdminProfile({ ...adminProfile, email: e.target.value })}
+                  />
+                  <Input
+                    label="New Password (optional, 8+ characters)"
+                    labelClassName="leading-5 whitespace-nowrap"
+                    type="password"
+                    minLength={8}
+                    value={adminProfile.new_password}
+                    onChange={(e) => setAdminProfile({ ...adminProfile, new_password: e.target.value })}
+                    placeholder="Leave blank to keep current"
+                  />
+                </div>
+                <Button type="submit" size="sm" disabled={savingProfile}>
+                  {savingProfile ? 'Saving...' : 'Update Admin Credentials'}
+                </Button>
+              </form>
+
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -1387,19 +1731,28 @@ export function AdminPage() {
                 }}
                 className="rounded-lg border border-[#E4E1DA] bg-white p-6 space-y-4"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 items-end">
                   <Input
-                    label="Store Name"
+                    label="Store / Admin Panel Name"
+                    labelClassName="leading-5 whitespace-nowrap"
                     value={settingsData.settings.store_name}
                     onChange={(e) => setSettingsData({ ...settingsData, settings: { ...settingsData.settings, store_name: e.target.value } })}
                   />
                   <Input
+                    label="Brand Logo Text"
+                    labelClassName="leading-5 whitespace-nowrap"
+                    value={settingsData.settings.logo_text}
+                    onChange={(e) => setSettingsData({ ...settingsData, settings: { ...settingsData.settings, logo_text: e.target.value } })}
+                  />
+                  <Input
                     label="WhatsApp Number"
+                    labelClassName="leading-5 whitespace-nowrap"
                     value={settingsData.settings.whatsapp_number}
                     onChange={(e) => setSettingsData({ ...settingsData, settings: { ...settingsData.settings, whatsapp_number: e.target.value } })}
                   />
                   <Input
                     label="Free Shipping Threshold (Rs.)"
+                    labelClassName="leading-5 whitespace-nowrap"
                     type="number"
                     value={settingsData.settings.free_shipping_threshold}
                     onChange={(e) =>
@@ -1410,15 +1763,17 @@ export function AdminPage() {
                     }
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                   <Input
                     label="GA4 Measurement ID"
+                    labelClassName="leading-5 whitespace-nowrap"
                     value={settingsData.settings.ga4_id}
                     onChange={(e) => setSettingsData({ ...settingsData, settings: { ...settingsData.settings, ga4_id: e.target.value } })}
                     placeholder="G-XXXXXXXXXX"
                   />
                   <Input
                     label="Meta Pixel ID"
+                    labelClassName="leading-5 whitespace-nowrap"
                     value={settingsData.settings.meta_pixel_id}
                     onChange={(e) => setSettingsData({ ...settingsData, settings: { ...settingsData.settings, meta_pixel_id: e.target.value } })}
                   />
@@ -1581,6 +1936,25 @@ export function AdminPage() {
                   </div>
                 </div>
               </div>
+
+              {staff.role === 'owner' && (
+                <div className="rounded-lg border border-[#E4E1DA] bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-sm font-semibold">Launch Readiness — Sample Demo Orders</h2>
+                    <p className="text-xs text-[#71717A]">
+                      Remove seeded sample orders (#1001 & #1002) before going live with real customer dispatches.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setConfirmClearDemoOpen(true)}
+                  >
+                    Clear Demo Orders
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1598,12 +1972,72 @@ export function AdminPage() {
       >
         {activeOrder && (
           <div className="space-y-6">
-            {printMode ? (
+            {printMode === 'label' ? (
+              <div className="space-y-4 bg-white p-6 rounded border-2 border-[#18181B] max-w-md mx-auto">
+                <div className="flex items-start justify-between border-b-2 border-[#18181B] pb-3">
+                  <div>
+                    <p className="font-display text-lg font-semibold tracking-wider">OUTFITS BY KD</p>
+                    <p className="text-[11px] text-[#52525B]">{settings?.address || 'Lahore, Pakistan'} · {settings?.contact_phone || '+923709317114'}</p>
+                  </div>
+                  <div className="text-right">
+                    <span className="inline-block bg-[#18181B] text-white px-2.5 py-1 font-mono text-xs font-semibold">
+                      {activeOrder.payment_method === 'cod' && activeOrder.payment_status !== 'paid' ? 'COD PARCEL' : 'PREPAID'}
+                    </span>
+                    <p className="font-mono text-xs mt-1">{activeOrder.order_number}</p>
+                  </div>
+                </div>
+
+                <div className="space-y-1 text-xs border-b border-[#E4E1DA] pb-3">
+                  <p className="text-[10px] uppercase tracking-wider text-[#71717A]">Deliver To</p>
+                  <p className="text-sm font-semibold text-[#18181B]">{activeOrder.shipping_address?.name}</p>
+                  <p>{activeOrder.shipping_address?.address_line}</p>
+                  <p className="font-semibold">
+                    {activeOrder.shipping_address?.city}, {activeOrder.shipping_address?.province} {activeOrder.shipping_address?.postal_code}
+                  </p>
+                  <p className="font-mono font-medium">Tel: {activeOrder.phone}</p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-xs border-b border-[#E4E1DA] pb-3 tabular-nums">
+                  <div>
+                    <p className="text-[10px] uppercase text-[#71717A]">Courier / Tracking</p>
+                    <p className="font-semibold">{activeOrder.courier || 'Unassigned'}</p>
+                    <p className="font-mono text-[11px]">{activeOrder.tracking_number || 'Assign tracking #'}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[10px] uppercase text-[#71717A]">COD Collect Amount</p>
+                    <p className="font-mono text-base font-bold text-[#18181B]">
+                      {activeOrder.payment_method === 'cod' && activeOrder.payment_status !== 'paid'
+                        ? formatMoney(activeOrder.total, 'PKR')
+                        : 'Rs. 0 (PAID)'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-[#52525B]">
+                  <p className="font-semibold text-[#18181B] mb-1">Contents ({(activeOrder.items || []).reduce((s, i) => s + i.quantity, 0)} piece(s)):</p>
+                  {(activeOrder.items || []).map((it) => (
+                    <p key={it.id}>
+                      • {it.title} ({it.variant_title}) × {it.quantity}
+                    </p>
+                  ))}
+                </div>
+
+                <div className="flex gap-2 no-print pt-2">
+                  <Button size="sm" onClick={() => window.print()}>
+                    <Printer className="h-3.5 w-3.5" />
+                    Print Shipping Label
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setPrintMode(null)}>
+                    Back
+                  </Button>
+                </div>
+              </div>
+            ) : printMode ? (
               <div className="space-y-6 bg-white p-6 rounded border border-[#E4E1DA]">
                 <div className="flex justify-between items-start border-b pb-4">
                   <div>
                     <h2 className="font-display text-xl font-semibold">OUTFITS BY KD</h2>
-                    <p className="text-xs text-[#71717A]">42-B Gulberg III, Lahore · concierge@outfitsbykd.pk</p>
+                    <p className="text-xs text-[#71717A]">{settings?.address || 'Lahore, Pakistan'} · {settings?.contact_email || 'mansoorbalti112@gmail.com'}</p>
                   </div>
                   <div className="text-right text-xs">
                     <p className="font-mono font-semibold text-sm">{printMode === 'invoice' ? 'TAX INVOICE' : 'PACKING SLIP'}</p>
@@ -1641,6 +2075,7 @@ export function AdminPage() {
                   <div className="text-right text-xs space-y-1 border-t pt-3 tabular-nums">
                     <p>Subtotal: {formatMoney(activeOrder.subtotal, 'PKR')}</p>
                     <p>Shipping: {formatMoney(activeOrder.shipping_total, 'PKR')}</p>
+                    {(activeOrder.credit_used || 0) > 0 && <p>Store Credit: -{formatMoney(activeOrder.credit_used || 0, 'PKR')}</p>}
                     <p className="font-semibold text-sm">Total ({activeOrder.payment_method.toUpperCase()}): {formatMoney(activeOrder.total, 'PKR')}</p>
                   </div>
                 )}
@@ -1665,6 +2100,27 @@ export function AdminPage() {
                     <Printer className="h-3.5 w-3.5" />
                     Packing Slip
                   </Button>
+                  <Button size="sm" variant="outline" onClick={() => setPrintMode('label')}>
+                    <Truck className="h-3.5 w-3.5" />
+                    Courier Label
+                  </Button>
+                  {(() => {
+                    const cleanPhone = String(activeOrder.phone || '').replace(/\D/g, '').replace(/^0/, '92');
+                    const msg = encodeURIComponent(
+                      `Assalam-o-Alaikum ${activeOrder.shipping_address?.name || ''}! Update on your Outfits By KD order ${activeOrder.order_number}: Status is ${activeOrder.order_status.toUpperCase()}${activeOrder.courier ? ` via ${activeOrder.courier}` : ''}${activeOrder.tracking_number ? ` (Tracking: ${activeOrder.tracking_number})` : ''}.`
+                    );
+                    return cleanPhone ? (
+                      <a
+                        href={`https://wa.me/${cleanPhone}?text=${msg}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#14452F]/40 bg-[#14452F]/5 px-3 py-1.5 text-xs font-medium text-[#14452F] hover:bg-[#14452F]/10"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        WhatsApp Customer
+                      </a>
+                    ) : null;
+                  })()}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-[#F2F0EB] p-4 rounded">
@@ -1699,38 +2155,38 @@ export function AdminPage() {
                     setActiveOrder(null);
                     loadTab();
                   }}
-                  className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end"
                 >
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Order Status</label>
+                  <div className="w-full space-y-1.5">
+                    <label className="block text-xs font-medium text-[#3F3F46] leading-5">Order Status</label>
                     <select
                       value={activeOrder.order_status}
                       onChange={(e) => setActiveOrder({ ...activeOrder, order_status: e.target.value as any })}
-                      className="w-full rounded border border-[#D6D2C9] px-3 py-2 text-xs bg-white"
+                      className="w-full rounded-md border border-[#D6D2C9] bg-white px-3.5 py-2.5 text-sm text-[#18181B] min-h-[42px] focus:border-[#14452F] focus:outline-none focus:ring-1 focus:ring-[#14452F]"
                     >
                       {['placed', 'confirmed', 'packed', 'shipped', 'delivered', 'cancelled'].map((s) => (
                         <option key={s} value={s}>{s}</option>
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Payment Status</label>
+                  <div className="w-full space-y-1.5">
+                    <label className="block text-xs font-medium text-[#3F3F46] leading-5">Payment Status</label>
                     <select
                       value={activeOrder.payment_status}
                       onChange={(e) => setActiveOrder({ ...activeOrder, payment_status: e.target.value as any })}
-                      className="w-full rounded border border-[#D6D2C9] px-3 py-2 text-xs bg-white"
+                      className="w-full rounded-md border border-[#D6D2C9] bg-white px-3.5 py-2.5 text-sm text-[#18181B] min-h-[42px] focus:border-[#14452F] focus:outline-none focus:ring-1 focus:ring-[#14452F]"
                     >
                       {['pending', 'paid', 'failed', 'refunded'].map((s) => (
                         <option key={s} value={s}>{s}</option>
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Courier</label>
+                  <div className="w-full space-y-1.5">
+                    <label className="block text-xs font-medium text-[#3F3F46] leading-5">Courier</label>
                     <select
                       value={activeOrder.courier || ''}
                       onChange={(e) => setActiveOrder({ ...activeOrder, courier: e.target.value })}
-                      className="w-full rounded border border-[#D6D2C9] px-3 py-2 text-xs bg-white"
+                      className="w-full rounded-md border border-[#D6D2C9] bg-white px-3.5 py-2.5 text-sm text-[#18181B] min-h-[42px] focus:border-[#14452F] focus:outline-none focus:ring-1 focus:ring-[#14452F]"
                     >
                       <option value="">Select Courier</option>
                       <option value="Leopards">Leopards Courier</option>
@@ -1741,6 +2197,7 @@ export function AdminPage() {
                   </div>
                   <Input
                     label="Tracking Number"
+                    labelClassName="leading-5"
                     value={activeOrder.tracking_number || ''}
                     onChange={(e) => setActiveOrder({ ...activeOrder, tracking_number: e.target.value })}
                     placeholder="LEP-88492011"
@@ -1824,29 +2281,58 @@ export function AdminPage() {
               />
             </div>
 
-            {/* Images */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                label="Fit & Sizing Note"
+                value={editingProduct.fit_note || ''}
+                onChange={(e) => setEditingProduct({ ...editingProduct, fit_note: e.target.value })}
+                placeholder="e.g. Tailored relaxed silhouette. True to size."
+              />
+              <Input
+                label="Fabric Care Instructions"
+                value={editingProduct.care_instructions || ''}
+                onChange={(e) => setEditingProduct({ ...editingProduct, care_instructions: e.target.value })}
+                placeholder="e.g. Cold gentle wash; line dry in shade."
+              />
+            </div>
+
+            {/* Images (Gallery Upload) */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold">Images</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    const r = new FileReader();
-                    r.onload = () => {
-                      if (typeof r.result === 'string') {
-                        setEditingProduct({
-                          ...editingProduct,
-                          images: [...(editingProduct.images || []), { url: r.result, alt_text: editingProduct.title }],
-                        });
+                <span className="text-xs font-semibold">Product Gallery Photos ({(editingProduct.images || []).length})</span>
+                <label className="inline-flex items-center gap-1.5 rounded border border-[#D6D2C9] bg-white px-3 py-1.5 text-xs font-medium text-[#18181B] hover:bg-[#F2F0EB] cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{uploadingThemeTarget === 'product' ? 'Uploading...' : 'Upload from Gallery'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    disabled={uploadingThemeTarget !== null}
+                    className="hidden"
+                    onChange={async (e) => {
+                      const files = Array.from(e.target.files || []);
+                      e.target.value = '';
+                      if (files.length === 0) return;
+                      setUploadingThemeTarget('product');
+                      try {
+                        const uploadedUrls: Array<{ url: string; alt_text: string }> = [];
+                        for (const f of files) {
+                          const url = await uploadGalleryPhoto(f);
+                          uploadedUrls.push({ url, alt_text: editingProduct.title || 'Product photo' });
+                        }
+                        setEditingProduct((prev: any) => ({
+                          ...prev,
+                          images: [...(prev?.images || []), ...uploadedUrls],
+                        }));
+                        showToast(`Uploaded ${uploadedUrls.length} gallery photo(s)`, 'success');
+                      } catch (err: any) {
+                        showToast(err.message || 'Failed to upload product photo', 'error');
+                      } finally {
+                        setUploadingThemeTarget(null);
                       }
-                    };
-                    r.readAsDataURL(f);
-                  }}
-                  className="text-xs"
-                />
+                    }}
+                  />
+                </label>
               </div>
               <div className="flex flex-wrap gap-2">
                 {(editingProduct.images || []).map((im: any, i: number) => (
@@ -2020,6 +2506,41 @@ export function AdminPage() {
               value={editingCollection.description}
               onChange={(e) => setEditingCollection({ ...editingCollection, description: e.target.value })}
             />
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-[#3F3F46]">Collection Cover Photo</span>
+                <label className="inline-flex items-center gap-1.5 rounded border border-[#D6D2C9] bg-white px-2.5 py-1 text-xs font-medium text-[#18181B] hover:bg-[#F2F0EB] cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{uploadingThemeTarget === 'collection' ? 'Uploading...' : 'Upload from Gallery'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={uploadingThemeTarget !== null}
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setUploadingThemeTarget('collection');
+                      try {
+                        const url = await uploadGalleryPhoto(file);
+                        setEditingCollection((prev: any) => ({ ...prev, image: url }));
+                        showToast('Collection cover photo uploaded', 'success');
+                      } catch (err: any) {
+                        showToast(err.message || 'Failed to upload collection photo', 'error');
+                      } finally {
+                        setUploadingThemeTarget(null);
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+              {editingCollection.image && (
+                <div className="h-24 w-full overflow-hidden rounded border border-[#E4E1DA] bg-[#F2F0EB]">
+                  <ProductImage src={editingCollection.image} alt={editingCollection.title || 'Collection'} className="h-full w-full" />
+                </div>
+              )}
+            </div>
             <div>
               <label className="block text-xs font-medium mb-1">Collection Type</label>
               <select
@@ -2106,6 +2627,117 @@ export function AdminPage() {
             </Button>
           </form>
         )}
+      </Modal>
+
+      {/* Delete Product Confirmation Modal */}
+      <Modal
+        open={Boolean(deletingProduct)}
+        onClose={() => {
+          if (!isDeletingProduct) setDeletingProduct(null);
+        }}
+        title="Delete Product"
+        maxWidth="max-w-md"
+      >
+        {deletingProduct && (
+          <div className="space-y-4">
+            <p className="text-sm text-[#18181B]">Delete this product? This cannot be undone.</p>
+            <div className="rounded-md border border-[#E4E1DA] bg-white px-3.5 py-2.5 text-xs">
+              <p className="font-semibold text-[#18181B]">{deletingProduct.title}</p>
+              <p className="text-[#71717A]">{deletingProduct.vendor} · {deletingProduct.variants.length} variant(s)</p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isDeletingProduct}
+                onClick={() => setDeletingProduct(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={isDeletingProduct}
+                onClick={async () => {
+                  const target = deletingProduct;
+                  setIsDeletingProduct(true);
+                  try {
+                    await apiFetch(`/api/admin/products/${target.id}`, {
+                      method: 'DELETE',
+                      authScope: 'admin',
+                    });
+                    setProducts((prev) => prev.filter((item) => item.id !== target.id));
+                    setSelectedProductIds((prev) => prev.filter((id) => id !== target.id));
+                    setDeletingProduct(null);
+                    await refreshBootstrap();
+                    showToast('Product deleted', 'success');
+                  } catch (err: any) {
+                    showToast(err?.message || 'Failed to delete product', 'error');
+                  } finally {
+                    setIsDeletingProduct(false);
+                  }
+                }}
+              >
+                {isDeletingProduct ? 'Deleting...' : 'Delete'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+      {/* Clear Demo Orders Confirmation Modal */}
+      <Modal
+        open={confirmClearDemoOpen}
+        onClose={() => {
+          if (!clearingDemoOrders) setConfirmClearDemoOpen(false);
+        }}
+        title="Clear Sample Demo Orders"
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-[#18181B]">
+            Clear seeded sample orders (#1001 & #1002)? Real customer orders will not be touched.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={clearingDemoOrders}
+              onClick={() => setConfirmClearDemoOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              disabled={clearingDemoOrders}
+              onClick={async () => {
+                setClearingDemoOrders(true);
+                try {
+                  const res = await apiFetch<{ deletedOrders: number }>('/api/admin/launch-cleanup', {
+                    method: 'POST',
+                    authScope: 'admin',
+                  });
+                  setConfirmClearDemoOpen(false);
+                  showToast(
+                    res.deletedOrders > 0 ? `Removed ${res.deletedOrders} sample demo order(s)` : 'No sample demo orders remaining',
+                    'success'
+                  );
+                  loadTab();
+                } catch (err: any) {
+                  showToast(err?.message || 'Failed to clear demo orders', 'error');
+                } finally {
+                  setClearingDemoOrders(false);
+                }
+              }}
+            >
+              {clearingDemoOrders ? 'Clearing...' : 'Clear Demo Orders'}
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );
