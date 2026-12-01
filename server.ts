@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { db, initSchema } from './server/db.ts';
+import { db, initDatabase, initSchema } from './server/db.ts';
 import { seedDatabaseIfEmpty } from './server/seed.ts';
 import {
   attachCustomer,
@@ -27,8 +27,15 @@ import {
 } from './server/catalog.ts';
 import { adminRouter } from './server/adminRoutes.ts';
 
-initSchema();
-seedDatabaseIfEmpty();
+process.on('uncaughtException', (err) => {
+  console.error('[FATAL] Uncaught exception:', err);
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[FATAL] Unhandled promise rejection:', reason);
+  process.exit(1);
+});
 
 const app = express();
 app.set('trust proxy', 1);
@@ -1132,23 +1139,30 @@ app.get('/api/feed.csv', (req, res) => {
 });
 
 async function startServer() {
-  const PORT = Number(process.env.PORT) || 3000;
-  const publicDir = path.resolve(process.cwd(), 'public');
-  if (fs.existsSync(publicDir)) {
-    app.get(['/favicon.ico', '/favicon.svg'], (req, res, next) => {
-      const target = path.join(publicDir, req.path.replace(/^\/+/, ''));
-      if (fs.existsSync(target)) {
-        return res.sendFile(target);
-      }
-      return next();
-    });
-  }
+  try {
+    console.log('[Startup] Initializing database...');
+    await initDatabase();
+    initSchema();
+    seedDatabaseIfEmpty();
+    console.log('[Startup] Database ready.');
 
-  if (process.env.NODE_ENV !== 'production') {
-    const hmrDisabled = process.env.DISABLE_HMR === 'true';
-    if (hmrDisabled) {
-      app.get('/@vite/client', (_req, res) => {
-        res.type('application/javascript').send(`
+    const PORT = Number(process.env.PORT) || 3000;
+    const publicDir = path.resolve(process.cwd(), 'public');
+    if (fs.existsSync(publicDir)) {
+      app.get(['/favicon.ico', '/favicon.svg'], (req, res, next) => {
+        const target = path.join(publicDir, req.path.replace(/^\/+/, ''));
+        if (fs.existsSync(target)) {
+          return res.sendFile(target);
+        }
+        return next();
+      });
+    }
+
+    if (process.env.NODE_ENV !== 'production') {
+      const hmrDisabled = process.env.DISABLE_HMR === 'true';
+      if (hmrDisabled) {
+        app.get('/@vite/client', (_req, res) => {
+          res.type('application/javascript').send(`
 const sheetsMap = new Map();
 const linkSheetsMap = new Map();
 if (typeof document !== 'undefined') {
@@ -1212,34 +1226,45 @@ export function injectQuery(url, queryToInject) {
 }
 export class ErrorOverlay extends HTMLElement {}
 `);
+        });
+      }
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          ...(hmrDisabled ? { hmr: false, ws: false } : {}),
+        },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distPath = path.resolve(process.cwd(), 'dist');
+      if (!fs.existsSync(path.join(distPath, 'index.html'))) {
+        console.warn('[Startup] Warning: dist/index.html not found. Run "npm run build" before starting in production.');
+      }
+      app.get('/healthz', (_req, res) => {
+        res.status(200).json({ ok: true });
+      });
+      app.use(express.static(distPath));
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/api/')) {
+          return res.status(404).json({ error: 'Not found.' });
+        }
+        res.sendFile(path.join(distPath, 'index.html'));
       });
     }
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        ...(hmrDisabled ? { hmr: false, ws: false } : {}),
-      },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
-    app.get('/healthz', (_req, res) => {
-      res.status(200).json({ ok: true });
-    });
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      if (req.path.startsWith('/api/')) {
-        return res.status(404).json({ error: 'Not found.' });
-      }
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
-  }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Outfits By KD storefront & admin server running on http://0.0.0.0:${PORT}`);
-  });
+    const httpServer = app.listen(PORT, '0.0.0.0', () => {
+      console.log(`Outfits By KD storefront & admin server running on http://0.0.0.0:${PORT}`);
+    });
+    httpServer.on('error', (err) => {
+      console.error('[FATAL] HTTP server error:', err);
+      process.exit(1);
+    });
+  } catch (err) {
+    console.error('[FATAL] Failed to start server:', err);
+    process.exit(1);
+  }
 }
 
 startServer();

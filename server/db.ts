@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import initSqlJs, { type BindParams, type Database as SqlJsDatabase, type SqlValue } from 'sql.js';
 import path from 'path';
 import fs from 'fs';
 
@@ -8,10 +8,176 @@ if (!fs.existsSync(dataDir)) {
 }
 
 const dbPath = path.join(dataDir, 'store.db');
-export const db = new Database(dbPath);
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+function normalizeValue(val: unknown): SqlValue {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'boolean') return val ? 1 : 0;
+  if (typeof val === 'bigint') return Number(val);
+  if (Buffer.isBuffer(val)) return new Uint8Array(val);
+  return val as SqlValue;
+}
+
+function normalizeParams(args: unknown[]): BindParams | null {
+  if (args.length === 0) return null;
+  if (args.length === 1 && Array.isArray(args[0])) {
+    return args[0].map(normalizeValue);
+  }
+  if (
+    args.length === 1 &&
+    args[0] !== null &&
+    typeof args[0] === 'object' &&
+    !(args[0] instanceof Uint8Array) &&
+    !Buffer.isBuffer(args[0])
+  ) {
+    const obj: Record<string, SqlValue> = {};
+    for (const [k, v] of Object.entries(args[0] as Record<string, unknown>)) {
+      obj[k] = normalizeValue(v);
+    }
+    return obj;
+  }
+  return args.map(normalizeValue);
+}
+
+class SqliteCompatDb {
+  private rawDb: SqlJsDatabase;
+  private txDepth = 0;
+  private dirty = false;
+
+  constructor(rawDb: SqlJsDatabase) {
+    this.rawDb = rawDb;
+  }
+
+  private persist() {
+    const data = this.rawDb.export();
+    const tmpPath = `${dbPath}.tmp`;
+    fs.writeFileSync(tmpPath, Buffer.from(data));
+    fs.renameSync(tmpPath, dbPath);
+    this.dirty = false;
+  }
+
+  private markDirtyAndMaybePersist() {
+    this.dirty = true;
+    if (this.txDepth === 0) {
+      this.persist();
+    }
+  }
+
+  pragma(statement: string) {
+    const normalized = statement.trim().toLowerCase();
+    if (normalized.startsWith('journal_mode')) {
+      return [];
+    }
+    this.rawDb.exec(`PRAGMA ${statement}`);
+    return [];
+  }
+
+  exec(sql: string) {
+    this.rawDb.exec(sql);
+    this.markDirtyAndMaybePersist();
+    return this;
+  }
+
+  prepare(sql: string) {
+    const self = this;
+    return {
+      get(...args: unknown[]): any {
+        const stmt = self.rawDb.prepare(sql);
+        try {
+          const bound = normalizeParams(args);
+          if (bound) stmt.bind(bound);
+          if (!stmt.step()) return undefined;
+          return stmt.getAsObject();
+        } finally {
+          stmt.free();
+        }
+      },
+      all(...args: unknown[]): any[] {
+        const stmt = self.rawDb.prepare(sql);
+        try {
+          const bound = normalizeParams(args);
+          if (bound) stmt.bind(bound);
+          const rows: any[] = [];
+          while (stmt.step()) {
+            rows.push(stmt.getAsObject());
+          }
+          return rows;
+        } finally {
+          stmt.free();
+        }
+      },
+      run(...args: unknown[]): { changes: number; lastInsertRowid: number } {
+        const stmt = self.rawDb.prepare(sql);
+        try {
+          const bound = normalizeParams(args);
+          if (bound) stmt.bind(bound);
+          stmt.step();
+        } finally {
+          stmt.free();
+        }
+        const changes = self.rawDb.getRowsModified();
+        const res = self.rawDb.exec('SELECT last_insert_rowid()');
+        const lastInsertRowid = res.length > 0 && res[0].values.length > 0 ? Number(res[0].values[0][0]) : 0;
+        self.markDirtyAndMaybePersist();
+        return { changes, lastInsertRowid };
+      },
+    };
+  }
+
+  transaction<T extends (...args: any[]) => any>(fn: T): T {
+    const self = this;
+    return ((...args: any[]) => {
+      const isOuter = self.txDepth === 0;
+      const savepoint = `sp_${self.txDepth}`;
+      self.rawDb.exec(isOuter ? 'BEGIN' : `SAVEPOINT ${savepoint}`);
+      self.txDepth++;
+      try {
+        const result = fn(...args);
+        self.txDepth--;
+        self.rawDb.exec(isOuter ? 'COMMIT' : `RELEASE SAVEPOINT ${savepoint}`);
+        if (isOuter && self.dirty) {
+          self.persist();
+        }
+        return result;
+      } catch (err) {
+        self.txDepth--;
+        try {
+          self.rawDb.exec(isOuter ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${savepoint}`);
+          if (!isOuter) {
+            self.rawDb.exec(`RELEASE SAVEPOINT ${savepoint}`);
+          }
+        } catch {
+          // ignore rollback cleanup errors
+        }
+        if (isOuter) {
+          self.dirty = false;
+        }
+        throw err;
+      }
+    }) as T;
+  }
+}
+
+export let db!: SqliteCompatDb;
+
+export async function initDatabase() {
+  if (db) return db;
+  const wasmPath = path.resolve(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+  let wasmBinary: ArrayBuffer | undefined;
+  if (fs.existsSync(wasmPath)) {
+    const buf = fs.readFileSync(wasmPath);
+    wasmBinary = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+  }
+  const SQL = await initSqlJs({
+    wasmBinary,
+    locateFile: (file: string) => path.resolve(process.cwd(), 'node_modules', 'sql.js', 'dist', file),
+  });
+
+  const existingBuffer = fs.existsSync(dbPath) ? fs.readFileSync(dbPath) : undefined;
+  const rawDb = existingBuffer && existingBuffer.length > 0 ? new SQL.Database(existingBuffer) : new SQL.Database();
+  db = new SqliteCompatDb(rawDb);
+  db.pragma('foreign_keys = ON');
+  return db;
+}
 
 export function initSchema() {
   db.exec(`
